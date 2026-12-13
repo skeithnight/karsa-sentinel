@@ -1,101 +1,138 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { promises as fs } from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { RequirementMemory } from "../../src/memory/requirements/index.js";
-import { AutomationMemory } from "../../src/memory/automation/index.js";
-import type { Requirement, TestCase } from "../../src/core/models/index.js";
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import {
+  FileMemoryStore,
+  RequirementMemory,
+  ApplicationMemory,
+  AutomationMemory,
+  ResolutionMemory,
+  canonicalizeUrl,
+  type Requirement,
+} from "../../src/index.js";
 
-describe("Memory Layer & Intelligence", () => {
-  const testMemoryDir = path.resolve(process.cwd(), ".sentinel-test-memory");
-  const reqMemoryDir = path.join(testMemoryDir, "requirements");
-  const autoMemoryDir = path.join(testMemoryDir, "automation");
+describe("Versioned Atomic Memory Layer (os.tmpdir isolated)", () => {
+  let tmpDir: string;
 
   beforeEach(async () => {
-    await fs.mkdir(testMemoryDir, { recursive: true });
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "sentinel-mem-"));
   });
 
   afterEach(async () => {
-    await fs.rm(testMemoryDir, { recursive: true, force: true }).catch(() => {});
+    await fs.rm(tmpDir, { recursive: true, force: true });
   });
 
-  it("should calculate deterministic SHA-256 fingerprint for requirements", () => {
-    const reqMemory = new RequirementMemory(reqMemoryDir);
-    const req1: Requirement = {
-      id: "req-1",
-      title: "Login Feature",
-      description: "User authentication",
-      targetUrl: "https://www.saucedemo.com/",
-      scenarios: ["Scenario 1: Valid Login"],
-      tags: ["auth"],
-      createdAt: new Date().toISOString(),
-    };
+  it("detects changes across multiple edits WITHOUT leaking duplicate req-*.json files", async () => {
+    const store = new FileMemoryStore(tmpDir);
+    const reqMem = new RequirementMemory(store);
 
-    const fp1 = reqMemory.getFingerprint(req1);
-    const fp2 = reqMemory.getFingerprint({ ...req1, id: "req-other" });
-    expect(fp1).toBe(fp2);
-    expect(fp1).toHaveLength(64);
-  });
-
-  it("should detect when requirement content changes vs unchanged", async () => {
-    const reqMemory = new RequirementMemory(reqMemoryDir);
-    const req: Requirement = {
+    const v1: Requirement = {
       id: "req-login",
       title: "User Login",
-      description: "Authentication feature",
-      targetUrl: "https://www.saucedemo.com/",
-      scenarios: ["Scenario 1: Standard User"],
-      tags: ["smoke"],
+      description: "v1",
+      targetUrls: [],
+      scenarios: ["Login happy path"],
+      tags: [],
+      language: "en",
       createdAt: new Date().toISOString(),
     };
 
-    // First check: new requirement
-    const initialCheck = await reqMemory.checkFingerprint(req);
-    expect(initialCheck.isNew).toBe(true);
-    expect(initialCheck.hasChanged).toBe(true);
+    expect((await reqMem.hasChanged(v1)).isNew).toBe(true);
+    await reqMem.save(v1);
+    expect((await reqMem.hasChanged(v1)).changed).toBe(false);
 
-    // Save requirement
-    await reqMemory.save(req);
+    // Edit 1
+    const v2 = { ...v1, scenarios: ["Login happy path", "Locked user"] };
+    expect((await reqMem.hasChanged(v2)).changed).toBe(true);
+    await reqMem.save(v2);
 
-    // Second check: unchanged requirement
-    const secondCheck = await reqMemory.checkFingerprint(req);
-    expect(secondCheck.isNew).toBe(false);
-    expect(secondCheck.hasChanged).toBe(false);
+    // Unchanged re-check after Edit 1 MUST return changed=false (fixes v0.4.1 permanent cache break!)
+    expect((await reqMem.hasChanged(v2)).changed).toBe(false);
 
-    // Third check: modified scenarios
-    const modifiedReq: Requirement = {
-      ...req,
-      scenarios: ["Scenario 1: Standard User", "Scenario 2: Locked Out User"],
-    };
-    const modifiedCheck = await reqMemory.checkFingerprint(modifiedReq);
-    expect(modifiedCheck.isNew).toBe(false);
-    expect(modifiedCheck.hasChanged).toBe(true);
+    // Verify zero duplicate files leaked
+    const keys = await store.listKeys("requirements");
+    expect(keys).toHaveLength(1);
   });
 
-  it("should persist and retrieve existing test cases from AutomationMemory", async () => {
-    const autoMemory = new AutomationMemory(autoMemoryDir);
-    const sampleTests: TestCase[] = [
-      {
-        id: "tc-101",
-        requirementId: "req-login",
-        title: "Test Valid Credentials",
-        description: "Checks successful login",
-        preconditions: ["On login page"],
-        steps: [
-          { stepNumber: 1, action: "Enters user", expectedResult: "Field filled" },
-        ],
-        priority: "high",
-        tags: ["smoke"],
-      },
-    ];
+  it("canonicalizes URLs and respects TTL expiration in ApplicationMemory", async () => {
+    expect(canonicalizeUrl("https://Example.COM/login/")).toBe("https://example.com/login");
 
-    await autoMemory.saveArtifact("req-login", {
+    const store = new FileMemoryStore(tmpDir);
+    const appMem = new ApplicationMemory(store, 60_000);
+
+    await appMem.saveElements("http://127.0.0.1:4173/login/", [
+      {
+        id: "el-1",
+        tag: "button",
+        text: "Login",
+        visible: true,
+        enabled: true,
+        inShadowDom: false,
+        attributes: { "data-test": "login-button" },
+        locators: [{ selector: '[data-test="login-button"]', strategy: "test-id", confidence: 0.98, isResilient: true, verifiedUnique: true }],
+        pageUrl: "http://127.0.0.1:4173/login/",
+      },
+    ]);
+
+    const fetched = await appMem.getElements("http://127.0.0.1:4173/login");
+    expect(fetched).toHaveLength(1);
+  });
+
+  it("validates AutomationMemory cache hit against mode, outputDir, and disk file existence", async () => {
+    const store = new FileMemoryStore(tmpDir);
+    const autoMem = new AutomationMemory(store);
+    const featurePath = path.join(tmpDir, "login.feature");
+    await fs.writeFile(featurePath, "Feature: Login\n");
+
+    await autoMem.saveArtifactRecord({
       requirementId: "req-login",
-      featureFile: "features/login.feature",
-      testCases: sampleTests,
+      contentHash: "hash-1",
+      mode: "enterprise",
+      outputDir: tmpDir,
+      featureFile: featurePath,
+      pageObjectFiles: [],
+      stepFiles: [],
+      testCases: [],
+      generatedAt: new Date().toISOString(),
     });
 
-    const retrievedTests = await autoMemory.getExistingTests("req-login");
-    expect(retrievedTests).toHaveLength(1);
-    expect(retrievedTests[0].title).toBe("Test Valid Credentials");
+    // Valid hit
+    expect(
+      await autoMem.getValidCachedArtifact({
+        requirementId: "req-login",
+        contentHash: "hash-1",
+        mode: "enterprise",
+        outputDir: tmpDir,
+      })
+    ).not.toBeNull();
+
+    // Mode mismatch -> miss
+    expect(
+      await autoMem.getValidCachedArtifact({
+        requirementId: "req-login",
+        contentHash: "hash-1",
+        mode: "standalone",
+        outputDir: tmpDir,
+      })
+    ).toBeNull();
+
+    // Deleted file on disk -> miss
+    await fs.rm(featurePath);
+    expect(
+      await autoMem.getValidCachedArtifact({
+        requirementId: "req-login",
+        contentHash: "hash-1",
+        mode: "enterprise",
+        outputDir: tmpDir,
+      })
+    ).toBeNull();
+  });
+
+  it("persists HITL disambiguation choices in ResolutionMemory", async () => {
+    const resMem = new ResolutionMemory(new FileMemoryStore(tmpDir));
+    await resMem.saveChoice("http://127.0.0.1/app", 'click "Save"', "el-2", "#save-final");
+    const choice = await resMem.getChoice("http://127.0.0.1/app", 'click "Save"');
+    expect(choice?.elementId).toBe("el-2");
   });
 });

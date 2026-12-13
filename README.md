@@ -1,628 +1,175 @@
-<div align="center">
+<p align="center">
+  <img src="https://raw.githubusercontent.com/skeithnight/karsa-sentinel/main/assets/logo.png" alt="Karsa Sentinel Logo" width="160" />
+</p>
 
-<img src="assets/logo.png" alt="Karsa Sentinel Logo" width="220" />
+<h1 align="center">Karsa Sentinel v1.0.0</h1>
 
-# 🛡️ Karsa Sentinel
+<p align="center">
+  <strong>AI Proposes. Sentinel Verifies.</strong><br/>
+  Evidence-first AI QA compiler that transforms manual test cases & product specs (<code>.csv</code>, <code>.feature</code>, <code>.md</code> — English & Bahasa Indonesia) into live-verified, deterministic <strong>Playwright + BDD + Page Object</strong> suites with <strong>$0 AI cost in CI</strong>.
+</p>
 
-### Autonomous AI QA Automation Agent
-### **From Product Intent → Verified Automation**
-
-*AI Proposes. Sentinel Verifies.*
-
-[![npm version](https://img.shields.io/npm/v/karsa-sentinel.svg?style=flat-square&color=cb3837)](https://www.npmjs.com/package/karsa-sentinel)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=flat-square)](https://opensource.org/licenses/MIT)
-[![Node.js](https://img.shields.io/badge/node-%3E%3D20.0.0-brightgreen?style=flat-square)](https://nodejs.org/)
-[![TypeScript](https://img.shields.io/badge/typescript-5.7-blue?style=flat-square)](https://www.typescriptlang.org/)
-[![Playwright](https://img.shields.io/badge/playwright-1.50%2B-green?style=flat-square)](https://playwright.dev/)
-[![playwright-bdd](https://img.shields.io/badge/playwright--bdd-9.2-purple?style=flat-square)](https://vitalets.github.io/playwright-bdd/)
-
-[GitHub](https://github.com/skeithnight/karsa-sentinel) · [npm](https://www.npmjs.com/package/karsa-sentinel)
-
-</div>
+<p align="center">
+  <img src="https://img.shields.io/badge/version-1.0.0-1d4ed8?style=flat-square" alt="Version 1.0.0" />
+  <img src="https://img.shields.io/badge/node-%3E%3D20.0.0-16a34a?style=flat-square" alt="Node >=20" />
+  <img src="https://img.shields.io/badge/playwright-%3E%3D1.50-2ea44f?style=flat-square" alt="Playwright >=1.50" />
+  <img src="https://img.shields.io/badge/typescript-5.9-3178c6?style=flat-square" alt="TypeScript 5.9" />
+  <img src="https://img.shields.io/badge/license-MIT-64748b?style=flat-square" alt="MIT License" />
+</p>
 
 ---
 
-## 📖 What is Karsa Sentinel?
+## Why Karsa Sentinel?
 
-Writing and maintaining end-to-end test automation is still largely manual.
+Runtime AI test wrappers (`ai("click checkout")`) run LLM calls inside CI on every pull request — creating recurring token costs, slow flaky builds, and air-gap failures.
 
-You receive a PRD, BRD, Jira ticket, or Markdown specification. Then someone has to:
+**Karsa Sentinel takes the opposite approach: Compile-Time Verification.**
 
-1. Understand the requirement
-2. Inspect the application
-3. Identify UI elements
-4. Design test scenarios
-5. Write automation code
-6. Maintain broken selectors as the UI changes
-
-**Karsa Sentinel explores a different approach.**
-
-Give Sentinel a requirement document and a target URL:
-
-```text
-📄 Requirement + 🌐 Target URL
-        ↓
-🤖 Understand Product Intent
-        ↓
-🔎 Explore Live Application
-        ↓
-🧠 Collect Real UI Evidence
-        ↓
-🧪 Design Test Scenarios
-        ↓
-🥒 Generate BDD Specifications
-        ↓
-🧭 Resolve Actions to Real UI Elements
-        ↓
-⚙️ Generate Playwright + TypeScript (POM, Steps, Fixtures)
-        ↓
-▶️ Execute Tests in Parallel
-        ↓
-🔍 Analyze & Verify Live Results
-```
-
-The goal is not simply:
-
-> *"Use AI to generate test code."*
-
-The goal is to build a system where:
-
-> **AI proposes automation decisions. Sentinel verifies them against real application evidence.**
+1. **Ingest what your team already owns** — Manual QA spreadsheets (`.csv` from Excel, TestRail, Qase, TIMS), existing Cucumber `.feature` files, or Markdown specs (supporting both **English** and **Bahasa Indonesia** `Diberikan / Ketika / Maka`).
+2. **Execute-then-Compile (`--explore live`)** — Walks your real app step-by-step in Playwright using native **ARIA Snapshots** + interactive DOM discovery (supporting `storageState` auth, modals, `<select>`, checkboxes, and container scoping like `"Add to cart" on "Backpack"`).
+3. **Compile Pure, Git-Owned Code** — Emits strict-TypeScript `.feature` specs, route-based Page Objects, idempotent multi-feature fixtures (`pages.generated.ts` + user-owned `base.fixture.ts`), and globally deduplicated `playwright-bdd` steps.
+4. **Run Deterministically at `$0` AI Cost in CI** — Generated tests have zero runtime dependency on Karsa Sentinel or any LLM API.
 
 ---
 
-## 🎯 Core Philosophy
+## 60-Second Zero-Config Sandbox
 
-### *AI Proposes. Sentinel Verifies.*
+Try Karsa Sentinel immediately with **zero API keys** and **zero external URLs** (runs a built-in local HTTP app + Chromium Playwright):
 
-LLMs are exceptional at understanding ambiguous product requirements and proposing test scenarios.
-
-However, an LLM should not be blindly trusted to invent selectors or assume how a web application works.
-
-Karsa Sentinel strictly decouples intelligence from empirical evidence:
-
-```text
-AI Intelligence
-     │
-     ▼
-"What should we test?"
-     │
-     ▼
-Live Application Evidence
-     │
-     ▼
-"What actually exists?"
-     │
-     ▼
-Scored Resolution
-     │
-     ▼
-"Can this action be safely automated?"
-```
-
-This creates a reliable, closed-loop automation pipeline:
-
-```text
-Product Intent
-      ↓
-AI Hypothesis
-      ↓
-Browser Evidence
-      ↓
-Confidence-Based Resolution
-      ↓
-Automation Generation
-      ↓
-Execution
-      ↓
-Verification & Trust Loop
+```bash
+npx karsa-sentinel demo
 ```
 
 ---
 
-## 🏛️ Architecture & Visual Overview
+## Quickstart
 
-<div align="center">
+### 1. Initialize (Safe for Both Greenfield & Existing Playwright Repos)
 
-<img src="assets/karsa-sentinel-visualize.png" alt="Karsa Sentinel Architecture and Workflow" width="100%" />
-
-</div>
-
-Karsa Sentinel is organized around a clear separation between **intent**, **evidence**, **decision-making**, and **automation generation**:
-
-```text
-┌─────────────────────────────────────────────────────┐
-│                   PRODUCT INTENT                    │
-│        Markdown · PRD · BRD · Jira · Specs         │
-└──────────────────────────┬──────────────────────────┘
-                           ↓
-┌─────────────────────────────────────────────────────┐
-│                 INTENT INGESTION                    │
-│   Parser Registry · Requirement Model · Memory      │
-│   SHA-256 Content Fingerprint (Incremental Gate)    │
-└──────────────────────────┬──────────────────────────┘
-                           ↓
-┌─────────────────────────────────────────────────────┐
-│                LIVE APPLICATION                     │
-│   Playwright Explorer · DOM · Accessibility Data    │
-│   Resilient Locator Candidates (ApplicationMemory)  │
-└──────────────────────────┬──────────────────────────┘
-                           ↓
-┌─────────────────────────────────────────────────────┐
-│                  AI TEST DESIGN                     │
-│   Test Matrix · Scenarios · Semantic Intent         │
-│   TestDesignContext (Req + UI Evidence + History)   │
-└──────────────────────────┬──────────────────────────┘
-                           ↓
-┌─────────────────────────────────────────────────────┐
-│                 ACTION RESOLUTION                   │
-│   Candidate Scoring · Confidence · Resolution       │
-│                                                     │
-│   RESOLVED · AMBIGUOUS · UNRESOLVED                │
-└──────────────────────────┬──────────────────────────┘
-                           ↓
-┌─────────────────────────────────────────────────────┐
-│                AUTOMATION ACTION IR                 │
-│        Deterministic Intermediate Representation    │
-└──────────────────────────┬──────────────────────────┘
-                           ↓
-              ┌────────────┴────────────┐
-              ↓                         ↓
-┌─────────────────────────┐  ┌─────────────────────────┐
-│   ENTERPRISE MODE       │  │   STANDALONE MODE       │
-│                         │  │                         │
-│ Gherkin Features        │  │ Playwright Specs        │
-│ Page Objects (BasePage) │  │ Flat .spec.ts Files     │
-│ Typed Fixtures          │  │                         │
-│ Step Definitions        │  │                         │
-└────────────┬────────────┘  └────────────┬────────────┘
-             └──────────────┬─────────────┘
-                            ↓
-┌─────────────────────────────────────────────────────┐
-│                     EXECUTION                       │
-│       playwright-bdd · Playwright · Reporting       │
-└──────────────────────────┬──────────────────────────┘
-                           ↓
-┌─────────────────────────────────────────────────────┐
-│                  VERIFY / REPAIR                    │
-│   Failure Analysis · Candidate Repair · Validation  │
-│   validateLocatorOnPage (Live Browser DOM Check)    │
-└─────────────────────────────────────────────────────┘
+```bash
+npx karsa-sentinel init --yes
+npx karsa-sentinel doctor
 ```
 
----
+> `init` automatically detects an existing `playwright.config.ts` (**Adopt mode**) and preserves your config and `npm test` script unless `--force` is passed.
 
-## 🔄 Autonomous Pipeline Flow
+### 2. Optional: Save Post-Login Session (`storageState`)
 
-```text
-DOCUMENT
-   ↓
-Requirement Parser (DocumentParserRegistry)
-   ↓
-Requirement Memory / SHA-256 Fingerprint Check
-   ↓ (Unchanged? ➔ Instant Reuse in < 1s)
-Live Browser Exploration (ExplorerAgent)
-   ↓
-UI Evidence Collection (ApplicationMemory)
-   ↓
-AI Test Design (9Router / OpenAI / Gemini)
-   ↓
-BDD Scenario Generation (BDDGenerator)
-   ↓
-Action Resolver (Evidence-Driven Scoring)
-   ↓
-AutomationAction IR
-   ↓
-┌──────────────────────────────┐
-│ RESOLVED?                    │
-├──────────────┬───────────────┤
-│ YES          │ NO            │
-▼              ▼
-Generate       Explicit
-Automation     Unresolved State (test.fail)
-   ↓
-Playwright BDD Execution (bddgen + Playwright)
-   ↓
-Results / Failure Analysis (FailureAnalyzer)
-   ↓
-Repair Candidate Synthesis (RepairAgent)
-   ↓
-Live Headless Browser Validation (validateLocatorOnPage)
-   ↓
-Verified ➔ Apply Patch / Retry Test Suite
+```bash
+npx karsa-sentinel auth save https://staging.example.com/login --out .sentinel/auth.json
 ```
 
----
+### 3. Author or Import a Spec (Markdown, `.feature`, or `.csv`)
 
-## 🚀 Key Capabilities
-
-### 1. 📄 Requirement-Driven Generation
-Start directly with human-readable Markdown requirements or Jira stories:
+Save as `docs/specs/login.md` (both plain and bulleted Gherkin lines are supported):
 
 ```markdown
-# Feature: SauceDemo Authentication
+# User Authentication
 
-## Target URL
-https://www.saucedemo.com/
+Target URL: http://localhost:3000/login
 
-## Scenario: Successful Login
-Given the user opens the login page
-When the user enters username `standard_user`
-And the user enters password `secret_sauce`
-And the user clicks the Login button
-Then the user is redirected to `/inventory.html`
-And the page displays `Products`
+## Scenario 1: Successful Login
+Given user navigates to "http://localhost:3000/login"
+When user enters "standard_user" into username
+And user enters "secret_sauce" into password
+And user clicks "Login"
+Then user should be redirected to "/inventory"
 ```
 
-Sentinel uses the requirement as the foundation for structured test generation.
-
----
-
-### 2. 🔎 Live Application Exploration
-When a target URL is provided, Sentinel inspects the live application using Playwright before generating code.
-
-It extracts resilient DOM evidence such as:
-* Semantic input fields and textareas
-* Primary and secondary buttons
-* Links and navigation elements
-* `data-test`, `id`, `aria-label`, and `placeholder` attributes
-* Accessible roles and text content
-
-```text
-AI Hypothesis:
-"Click button with text 'Submit'"
-
-Sentinel Live Verification:
-"Discovered element <button data-test='login-button'> with confidence 0.98"
-```
-
----
-
-### 3. 🧪 Context-Aware AI Test Design
-AI providers transform product intent and discovered UI evidence into structured test scenarios.
-
-The AI focuses on:
-* Dissecting business logic and edge cases
-* Generating positive and negative paths
-* Boundary value analysis
-* Extracting semantic user actions
-
----
-
-### 4. 🥒 Enterprise Playwright BDD
-Enterprise mode automatically scaffolds clean, modular test architecture:
-
-```text
-my-project/
-├── features/
-│   └── authentication.feature       # 🥒 Gherkin Feature Specifications
-├── src/
-│   ├── pages/
-│   │   ├── base.page.ts             # 🏛️ Abstract BasePage (navigate, getErrorMessage, getTitleText)
-│   │   └── authentication.page.ts   # 📦 Domain Page Objects with typed locators & action methods
-│   ├── fixtures/
-│   │   └── base.fixture.ts          # 💉 Typed Page Object Dependency Injection (test.extend)
-│   └── steps/
-│       └── authentication.steps.ts  # 🪜 Step Definitions consuming Action IR (createBdd)
-└── playwright.config.ts             # ⚙️ defineBddConfig & Cucumber HTML Reporter
-```
-
----
-
-### 5. 🧭 Scored Action Resolution & Strict Policy
-Sentinel does not blindly convert AI assumptions into code:
-
-```text
-Semantic Action: "user clicks login button"
-      ↓
-Search Live UI Evidence (ApplicationMemory)
-      ↓
-Score Candidates (by Tag, Semantic Name, Attribute Match)
-      ↓
-Calculate Confidence Score (0.0 to 1.0)
-      ↓
-┌───────────────────────────────────────────┐
-│ RESOLVED   ➔ Output concrete locator      │
-│ AMBIGUOUS  ➔ Low confidence diagnostics   │
-│ UNRESOLVED ➔ test.fail(true) explicit fail│
-└───────────────────────────────────────────┘
-```
-
-**Strict Resolution Policy**: Unresolved actions emit explicit diagnostics and fail honestly, eliminating silent waits and false-positive test passes.
-
----
-
-### 6. ⚡ Incremental Requirement Intelligence
-Requirements are fingerprinted using SHA-256 to detect changes between test runs:
-
-```text
-New Requirement       ➔ Full Exploration & Generation
-Unchanged Requirement ➔ Instant Artifact Reuse (< 1s)
-Changed Requirement   ➔ Targeted Regeneration
-```
-
----
-
-### 7. 🩹 Self-Healing Trust Loop
-When tests fail due to UI changes or selector shifts, Sentinel diagnoses the failure and initiates the **Trust Loop**:
-
-```text
-TEST FAILURE
-     ↓
-FailureAnalyzer Diagnoses Error Category
-     ↓
-RepairAgent Finds Alternative Candidate from ApplicationMemory
-     ↓
-Live Browser Validation: validateLocatorOnPage()
-     ↓
-Valid?
- ┌────┴────┐
- NO        YES
- ↓          ↓
-Reject     Apply Code Patch to Disk
-Fallback     ↓
-To AI      Re-run Test Suite
-             ↓
-           Verify Green Pass!
-```
-
-> **A repair proposal is never trusted blindly — it must be validated on the live application before the code is modified.**
-
----
-
-## ⚡ Quick Start Guide
-
-### 1. Initialize a project
-```bash
-npx karsa-sentinel init
-```
-*Scaffolds `playwright.config.ts` (with `defineBddConfig` & HTML reports), `src/pages/base.page.ts`, `src/fixtures/base.fixture.ts`, `.env.example`, and npm scripts.*
-
-### 2. Create a requirement (`docs/login.md`)
-```markdown
-# Feature: SauceDemo Authentication
-
-## Target URL
-https://www.saucedemo.com/
-
-## Scenario: Standard User Login
-Given the user navigates to the login page
-When the user enters username `standard_user`
-And the user enters password `secret_sauce`
-And the user clicks the Login button
-Then the user is redirected to `/inventory.html`
-And the page displays `Products`
-```
-
-### 3. Generate automation
-```bash
-npx karsa-sentinel generate ./docs/login.md
-```
-*Or using project npm scripts:*
-```bash
-npm run generate
-```
-
-### 4. Run tests
-```bash
-npx karsa-sentinel run
-```
-*Or:*
-```bash
-npm test
-```
-
----
-
-## 🏗️ Generation Modes
-
-| Mode | Command | Output Structure | Best For |
-| :--- | :--- | :--- | :--- |
-| **`enterprise`** *(Default)* | `karsa-sentinel generate <doc>` | `features/*.feature`<br>`src/pages/*.page.ts`<br>`src/fixtures/base.fixture.ts`<br>`src/steps/*.steps.ts` | Production test suites, maintainable POM architecture, multi-page applications |
-| **`standalone`** | `karsa-sentinel generate <doc> --mode=standalone` | `generated/*.feature`<br>`generated/*.spec.ts`<br>`generated/pages/*Page.ts` | Quick prototyping, single-file scripts, lightweight verification |
-
----
-
-## 🤖 Supported AI Providers
-
-Karsa Sentinel supports multiple provider adapters configured via `.env`:
-
-```env
-# ── 9Router Proxy (Default) ──────────────────────────────────
-AI_PROVIDER=9router
-NINE_ROUTER_BASE_URL=http://localhost:20218/v1
-NINE_ROUTER_AUTH_TOKEN=sk-your-token-here
-NINE_ROUTER_MODEL=mimo
-
-# ── Target Web Application ───────────────────────────────────
-BASE_URL=https://www.saucedemo.com
-
-# ── Playwright Configuration ─────────────────────────────────
-PLAYWRIGHT_HEADLESS=true
-PLAYWRIGHT_TIMEOUT=30000
-
-# ── Sentinel Autonomous Self-Healing & Debugging ─────────────
-MAX_REPAIR_ATTEMPTS=3
-DEBUG=false
-```
-
-### Alternative Providers:
-
-```env
-# OpenAI Direct
-AI_PROVIDER=openai
-OPENAI_API_KEY=sk-...
-AI_MODEL=gpt-4o
-```
-
-```env
-# Google Gemini
-AI_PROVIDER=gemini
-GEMINI_API_KEY=your-api-key
-AI_MODEL=gemini-1.5-pro
-```
-
-```env
-# Mock Provider (Deterministic offline testing & CI/CD)
-AI_PROVIDER=mock
-```
-
----
-
-## 💻 CLI Reference
-
-### `karsa-sentinel init`
-Initializes workspace with Enterprise BDD configuration, `BasePage`, typed fixtures, and starter files.
-```bash
-karsa-sentinel init [-d]
-```
-
-### `karsa-sentinel generate <documentPath>`
-Generates BDD features, Page Objects, step definitions, and fixtures from an intent document.
-```bash
-karsa-sentinel generate <documentPath> [options]
-```
-
-#### Options:
-* `-m, --mode <mode>`: Generation mode: `enterprise` (default) | `standalone`.
-* `-d, --debug`: Enable detailed diagnostic logging.
-* `-o, --output <dir>`: Directory where generated files will be written *(default: `generated`)*.
-* `-p, --provider <name>`: Override AI provider (`9router` | `openai` | `gemini` | `mock`).
-* `--model <name>`: Override AI model name (e.g. `mimo`, `gpt-4o`).
-* `--skip-crawl`: Skip live browser DOM exploration.
-
-### `karsa-sentinel run [testPath]`
-Executes Playwright tests (auto-compiles with `bddgen`) with autonomous failure diagnosis and live self-repair.
-```bash
-karsa-sentinel run [testPath] [-r, --repair] [-d, --debug]
-```
-
----
-
-## 🐞 Debug Mode (`-d`)
-
-Use `-d` or `--debug` to inspect real-time agent reasoning, DOM evidence extraction, and network interactions:
+### 4. Compile & Verify Against Live Browser
 
 ```bash
-karsa-sentinel generate ./docs/login.md --debug
+# Preview resolution & planned files without writing to disk
+npx karsa-sentinel generate ./docs/specs/login.md --dry-run
+
+# Generate live-verified Playwright-BDD suite (works with .md, .feature, or .csv!)
+npx karsa-sentinel generate ./docs/specs/login.md --storage-state .sentinel/auth.json
 ```
 
-```text
-[DEBUG:ORCHESTRATOR] Parsing requirement document: docs/login.md
-[DEBUG:REQ_MEMORY] Fingerprint check: NEW requirement detected
-[DEBUG:EXPLORER] Launching headless browser for https://www.saucedemo.com...
-[DEBUG:EXPLORER] Discovered 9 interactive DOM elements
-[DEBUG:ACTION_RESOLVER] "user clicks login button" ➔ [data-test="login-button"] (confidence: 0.98)
-[DEBUG:PROJECT_GEN] Writing Enterprise BDD artifacts: features/, src/pages/, src/steps/, src/fixtures/
+### 5. Run Deterministically + Rich Reports (JSON, JUnit XML, HTML)
+
+```bash
+# Deterministic CI execution (repair is OFF by default)
+npx karsa-sentinel run --report json,junit,html
+
+# Opt-in diff-only self-healing suggestions (never mutates files)
+npx karsa-sentinel run --repair=suggest
+
+# Opt-in transactional self-healing (LOCATOR_DRIFT/AMBIGUOUS only, auto-rollbacks on failed re-run)
+npx karsa-sentinel run --repair=apply
 ```
 
 ---
 
-## 🔌 Programmatic TypeScript API
+## Supported AI Providers
 
-```typescript
-import {
-  SentinelOrchestrator,
-  NineRouterProvider,
-  logger,
-} from "karsa-sentinel";
+Structured `.md`, `.feature`, and `.csv` specs compile **without requiring an LLM** (`AI_PROVIDER=mock`). Configure an AI provider for freeform PRD extraction, bounded ambiguity tie-breaking, and live repair proposals:
 
-// Optional: Enable debug tracing
-logger.setDebug(true);
+| Provider | Env Variable | Default Fast / Strong Models |
+| :--- | :--- | :--- |
+| **OpenAI** | `OPENAI_API_KEY` | `gpt-4o-mini` / `gpt-4o` |
+| **Google Gemini** | `GEMINI_API_KEY` | `gemini-2.5-flash` / `gemini-2.5-pro` |
+| **Anthropic Claude** | `ANTHROPIC_API_KEY` | `claude-3-5-haiku-latest` / `claude-sonnet-4-20250514` |
+| **Ollama (Local)** | `OLLAMA_BASE_URL` | `llama3.2` |
+| **OpenAI-Compatible** | `OPENAI_BASE_URL` | `gpt-4o-mini` (OpenRouter, LiteLLM, Azure, vLLM) |
+| **9Router** | `NINE_ROUTER_BASE_URL` | `gpt-4o-mini` |
+| **Mock (Offline)** | `AI_PROVIDER=mock` | Deterministic offline provider (`$0`) |
 
-const provider = new NineRouterProvider({
-  baseUrl: "http://localhost:20218/v1",
-  authToken: "sk-...",
-  model: "mimo",
+> Explicit `AI_PROVIDER` always takes strict precedence over ambient env vars. Missing API keys fail fast with exit code `3` (never silently degrading to Mock).
+
+---
+
+## Programmatic TypeScript SDK
+
+```ts
+import { createSentinel, ExecutionAgent, defineSentinelConfig } from "karsa-sentinel";
+
+const { orchestrator } = await createSentinel({
+  config: defineSentinelConfig({
+    mode: "enterprise",
+    exploreMode: "live",
+    repair: { mode: "off", maxAttempts: 2 },
+  }),
 });
 
-const orchestrator = new SentinelOrchestrator(provider);
-
-const result = await orchestrator.generate({
-  documentPath: "./docs/login.md",
-  mode: "enterprise",
+const result = await orchestrator.run("./docs/specs/login.md", {
+  targetUrl: "http://localhost:3000/login",
 });
 
-console.log("Feature created at:    ", result.featureFile);
-console.log("Steps created at:      ", result.stepFile);
-console.log("Page Object created at:", result.pageObjectFile);
-console.log("Fixture created at:    ", result.fixtureFile);
+console.log("Verified steps:", result.traceIR?.metrics);
+
+const runner = new ExecutionAgent();
+const execution = await runner.executeAndReport(result.artifacts.featureFile, {
+  repairMode: "suggest",
+  reportFormats: ["json", "junit", "html"],
+});
 ```
 
 ---
 
-## 📁 Project Structure
+## Documentation
 
-```text
-karsa-sentinel/
-├── assets/                  # Brand assets & architecture visualizations
-│   ├── logo.png
-│   └── karsa-sentinel-visualize.png
-├── features/                # 🥒 Gherkin BDD Feature specifications
-│   └── *.feature
-├── src/
-│   ├── agents/              # Autonomous agent layer
-│   │   ├── orchestrator/    # Central pipeline coordinator & memory gate
-│   │   ├── explorer/        # Headless web crawler agent
-│   │   ├── test-designer/   # AI test scenario planner
-│   │   ├── bdd-generator/   # Gherkin scenario synthesizer
-│   │   ├── execution/       # Test runner & repair orchestrator
-│   │   └── repair/          # Failure diagnosis & live browser validation
-│   ├── core/                # Core architecture & contracts
-│   │   ├── models/          # TypeScript domain models
-│   │   ├── schemas/         # Zod validation schemas
-│   │   ├── contracts/       # Interfaces (IAIProvider, IDocumentParser, etc.)
-│   │   └── logger/          # Categorized real-time debug logger
-│   ├── crawler/             # Live browser inspection
-│   ├── documents/           # Intent document parsers (Markdown, Jira)
-│   ├── resolver/            # Scored action resolution engine
-│   ├── generators/          # Enterprise BDD & standalone code generators
-│   ├── execution/           # Playwright runner & failure analysis
-│   ├── memory/              # Requirements, Application DOM & Automation stores
-│   ├── providers/           # AI adapters (9Router, OpenAI, Gemini, Mock)
-│   ├── fixtures/            # 💉 Typed dependency injection fixtures
-│   ├── pages/               # 📦 BasePage & domain Page Objects
-│   ├── steps/               # 🪜 Gherkin step definitions (createBdd)
-│   └── cli/                 # Commander.js CLI executable
-├── playwright.config.ts     # ⚙️ defineBddConfig & Cucumber HTML report config
-├── package.json
-└── tsconfig.json
-```
+- [Quickstart Guide](docs/quickstart.md) — Greenfield & Existing-Repo Adoption walkthrough
+- [Configuration Reference](docs/configuration.md) — `sentinel.config.json`/`ts`, env profiles & auth
+- [CLI Reference](docs/cli-reference.md) — Every command, flag, `--json` output & exit codes (`0–4`)
+- [AI Providers](docs/providers.md) — Setup, retries, Zod structured outputs & budget guardrails
+- [Architecture](docs/architecture.md) — Execute-then-Compile, 8-Category Failure Taxonomy & Safe Healing
+- [Migration Guide (`0.4.x → 1.0.0`)](docs/migration-v1.md) — Breaking changes & upgrade steps
+- [Troubleshooting](docs/troubleshooting.md) — Common browser, auth & `bddgen` fixes
+- [Changelog](CHANGELOG.md) | [Security Policy](SECURITY.md) | [Contributing](CONTRIBUTING.md)
 
 ---
 
-## 🛠️ Local Development & Testing
+## Development & Offline Verification
 
 ```bash
-# Clone the repository
-git clone https://github.com/skeithnight/karsa-sentinel.git
-cd karsa-sentinel
-
-# Install dependencies
-npm install
-
-# Run Vitest unit tests
-npm test
-
-# Typecheck TypeScript
+npm ci
 npm run typecheck
-
-# Build library bundle & CLI executable
 npm run build
+npm test          # Runs unit + integration + 100% offline Chromium E2E benchmark suite
+npm run verify:docs
 ```
 
----
+## License
 
-## 🤝 Contributing
-
-Karsa Sentinel is an evolving open-source experiment around autonomous, evidence-grounded AI test engineering.
-
-Contributions, ideas, bug reports, and architectural discussions are welcome!
-
-See the repository: [https://github.com/skeithnight/karsa-sentinel](https://github.com/skeithnight/karsa-sentinel)
-
----
-
-## 📄 License
-
-[MIT](LICENSE) © [skeithnight](https://github.com/skeithnight)
+MIT © [skeithnight](LICENSE)

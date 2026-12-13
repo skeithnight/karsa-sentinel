@@ -1,26 +1,27 @@
-import type { Requirement, TestCase, BDDFeature } from "../models/index.js";
+import type { IPipelineStep } from "../contracts/index.js";
+import type { SentinelEventBus } from "../events/index.js";
 
-export interface PipelineContext {
-  documentPath: string;
-  requirement?: Requirement;
-  testCases?: TestCase[];
-  bddFeature?: BDDFeature;
-  outputDirectory: string;
-}
+export class Pipeline<TInput, TOutput> {
+  private steps: Array<IPipelineStep<unknown, unknown>> = [];
+  private events?: SentinelEventBus;
 
-export class Pipeline {
-  private steps: Array<(ctx: PipelineContext) => Promise<void>> = [];
-
-  use(step: (ctx: PipelineContext) => Promise<void>): this {
-    this.steps.push(step);
-    return this;
+  constructor(events?: SentinelEventBus) {
+    this.events = events;
   }
 
-  async run(initialContext: PipelineContext): Promise<PipelineContext> {
-    const ctx = { ...initialContext };
+  addStep<TNext>(step: IPipelineStep<TOutput, TNext>): Pipeline<TInput, TNext> {
+    this.steps.push(step as IPipelineStep<unknown, unknown>);
+    return this as unknown as Pipeline<TInput, TNext>;
+  }
+
+  async run(initialInput: TInput): Promise<TOutput> {
+    let current: unknown = initialInput;
     for (const step of this.steps) {
-      await step(ctx);
+      const started = Date.now();
+      this.events?.emit("stage:start", { stage: step.name });
+      current = await step.execute(current);
+      this.events?.emit("stage:end", { stage: step.name, durationMs: Date.now() - started });
     }
-    return ctx;
+    return current as TOutput;
   }
 }

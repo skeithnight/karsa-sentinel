@@ -1,0 +1,96 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "release/**"]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  static:
+    name: Typecheck, Build & Docs Verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.x"
+          cache: "npm"
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - name: Assert clean dist (zero SauceDemo leakage)
+        run: |
+          if find dist -iname "*saucedemo*" | grep -q .; then
+            echo "ERROR: SauceDemo artifacts leaked into dist/"
+            exit 1
+          fi
+      - run: npm run verify:docs
+
+  unit:
+    name: Unit & Integration Tests (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: ["20.x", "22.x"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: "npm"
+      - run: npm ci
+      - run: npm run test:unit
+      - run: npm run test:integration
+
+  e2e-offline:
+    name: Offline Benchmark E2E (Chromium)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.x"
+          cache: "npm"
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e
+
+  pack-smoke:
+    name: npm Pack & Consumer Smoke Test
+    needs: static
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.x"
+          cache: "npm"
+      - run: npm ci
+      - run: npm run build
+      - name: Inspect tarball & smoke-install in clean directory
+        run: |
+          TARBALL=$(npm pack --silent)
+          echo "Packed: $TARBALL"
+          TAR_LIST=$(tar -tzf "$TARBALL")
+          echo "$TAR_LIST"
+          if echo "$TAR_LIST" | grep -E "(saucedemo|tests/|\\.env|\\.bak|assets/)" >/dev/null; then
+            echo "ERROR: Forbidden files detected in npm tarball!"
+            exit 1
+          fi
+          TMP_DIR=$(mktemp -d)
+          cd "$TMP_DIR"
+          npm init -y >/dev/null
+          npm install "$GITHUB_WORKSPACE/$TARBALL" --omit=peer >/dev/null
+          VERSION=$(npx karsa-sentinel --version)
+          EXPECTED=$(node -p "require('$GITHUB_WORKSPACE/package.json').version")
+          if [ "$VERSION" != "$EXPECTED" ]; then
+            echo "Version mismatch: CLI=$VERSION vs package.json=$EXPECTED"
+            exit 1
+          fi
+          npx karsa-sentinel init --yes
+          npx karsa-sentinel --help >/dev/null

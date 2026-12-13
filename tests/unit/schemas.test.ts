@@ -1,41 +1,108 @@
 import { describe, it, expect } from "vitest";
-import { RequirementSchema, TestCaseSchema, LocatorCandidateSchema } from "../../src/core/schemas/index.js";
+import {
+  NormalizedDocumentSchema,
+  RequirementSchema,
+  LocatorSpecSchema,
+  UIElementSchema,
+  AutomationActionSchema,
+  BDDFeatureSchema,
+  FailureDiagnosisSchema,
+  SentinelReportSchema,
+} from "../../src/index.js";
 
-describe("Core Zod Schemas", () => {
-  it("should validate a valid Requirement object", () => {
-    const valid = {
-      id: "req-1",
-      title: "Login Flow",
-      description: "Allow users to authenticate",
-      targetUrl: "https://example.com/login",
-      scenarios: ["Valid Login"],
-      tags: ["auth"],
-      createdAt: new Date().toISOString(),
-    };
-
-    const parsed = RequirementSchema.parse(valid);
-    expect(parsed.id).toBe("req-1");
-  });
-
-  it("should reject invalid TestCase missing step fields", () => {
-    const invalid = {
-      id: "tc-1",
-      requirementId: "req-1",
-      title: "Test 1",
-      description: "Test description",
-      steps: [{ action: "click" }], // missing stepNumber and expectedResult
-    };
-
-    expect(() => TestCaseSchema.parse(invalid)).toThrow();
-  });
-
-  it("should rank locator candidate confidence properly", () => {
-    const loc = LocatorCandidateSchema.parse({
-      selector: `[data-testid="submit-btn"]`,
-      strategy: "test-id",
-      confidence: 0.95,
-      isResilient: true,
+describe("Core Zod Schemas (v1.0.0)", () => {
+  it("validates NormalizedDocumentSchema with defaults", () => {
+    const doc = NormalizedDocumentSchema.parse({
+      sourcePath: "docs/login.md",
+      contentHash: "abc123",
+      rawContent: "# Login",
     });
-    expect(loc.confidence).toBe(0.95);
+    expect(doc.schemaVersion).toBe(1);
+    expect(doc.format).toBe("markdown");
+    expect(doc.language).toBe("en");
+  });
+
+  it("validates RequirementSchema and rejects invalid URLs", () => {
+    const valid = RequirementSchema.parse({
+      id: "req-login",
+      title: "Login",
+      description: "Auth",
+      targetUrl: "https://example.com/login",
+      createdAt: new Date().toISOString(),
+    });
+    expect(valid.id).toBe("req-login");
+
+    expect(() =>
+      RequirementSchema.parse({
+        id: "req-bad",
+        title: "Bad",
+        description: "Bad",
+        targetUrl: "not-a-url",
+        createdAt: new Date().toISOString(),
+      })
+    ).toThrow();
+  });
+
+  it("validates LocatorSpecSchema & UIElementSchema", () => {
+    const spec = LocatorSpecSchema.parse({
+      kind: "role",
+      value: "Add to cart",
+      role: "button",
+      name: "Add to cart",
+      filterText: "Sauce Labs Backpack",
+      verifiedUnique: true,
+    });
+    const el = UIElementSchema.parse({
+      id: "el-1",
+      tag: "button",
+      pageUrl: "http://127.0.0.1/inventory",
+      locators: [{ selector: 'role=button[name="Add to cart"]', strategy: "role", confidence: 0.95, spec }],
+    });
+    expect(el.visible).toBe(true);
+    expect(el.locators[0].spec?.filterText).toBe("Sauce Labs Backpack");
+  });
+
+  it("validates AutomationActionSchema v2, FailureDiagnosisSchema & SentinelReportSchema", () => {
+    const action = AutomationActionSchema.parse({
+      type: "select",
+      clause: "When",
+      value: "Price (low to high)",
+      verifiedLive: true,
+    });
+    expect(action.type).toBe("select");
+
+    const diag = FailureDiagnosisSchema.parse({
+      category: "APP_DEFECT_OR_ASSERTION",
+      confidence: 0.94,
+      rootCause: "Price mismatch",
+      suggestedAction: "Do not auto-repair",
+      safeToAutoRepair: false,
+    });
+    expect(diag.safeToAutoRepair).toBe(false);
+
+    const report = SentinelReportSchema.parse({
+      runId: "run-001",
+      startedAt: new Date().toISOString(),
+      finishedAt: new Date().toISOString(),
+      environment: { nodeVersion: "v22.0.0", platform: "darwin", sentinelVersion: "1.0.0" },
+      summary: {
+        passed: true,
+        total: 1,
+        passedCount: 1,
+        failedCount: 0,
+        skippedCount: 0,
+        flakyCount: 0,
+        repairedCount: 0,
+        durationMs: 250,
+      },
+    });
+    expect(report.schemaVersion).toBe("1.0.0");
+
+    const feature = BDDFeatureSchema.parse({
+      id: "f-1",
+      title: "Auth",
+      scenarios: [{ id: "s-1", title: "Login", steps: [{ keyword: "Given", text: "user opens login" }] }],
+    });
+    expect(feature.scenarios).toHaveLength(1);
   });
 });

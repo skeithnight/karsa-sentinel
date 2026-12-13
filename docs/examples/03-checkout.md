@@ -1,15 +1,12 @@
-# Feature: SauceDemo Checkout Workflow
+# E-Commerce Checkout Flow
 
-## Target URL
-`https://www.saucedemo.com/`
+Target URL: http://localhost:3000/login
 
-## Scenarios
-
-### Scenario 1: Complete Shopping Flow to Checkout Overview
-- **Given** user navigates to `https://www.saucedemo.com/`
-- **When** user enters username `standard_user`
-- **And** user enters password `secret_sauce`
-- **And** user clicks the Login button
-- **And** user clicks "Add to cart" on Sauce Labs Backpack
-- **Then** shopping cart badge count updates to "1"
-- **And** user is redirected to `/inventory.html`
+## Scenario 1: Login, Add Item to Cart, and Verify Cart Badge
+Given user navigates to "http://localhost:3000/login"
+When user enters "standard_user" into username
+And user enters "secret_sauce" into password
+And user clicks "Login"
+Then user should be redirected to "/inventory"
+When user clicks "Add to cart" on "Sauce Labs Backpack"
+Then cart badge displays "1"

@@ -1,113 +1,151 @@
 import type { IAIProvider } from "../../core/contracts/index.js";
-import type { BDDFeature, Requirement, TestCase, TestDesignContext } from "../../core/models/index.js";
+import { ProviderError } from "../../core/errors/index.js";
+import { NineRouterProvider } from "../nine-router/index.js";
 import { OpenAIProvider } from "../openai/index.js";
 import { GeminiProvider } from "../gemini/index.js";
-import { NineRouterProvider } from "../nine-router/index.js";
+import { AnthropicProvider } from "../anthropic/index.js";
+import { OllamaProvider } from "../ollama/index.js";
+import { MockAIProvider } from "../mock/index.js";
+import { BaseLLMProvider } from "../base.js";
+import { OpenAICompatibleTransport } from "../openai-compatible/index.js";
+import type { TelemetryCollector } from "../telemetry.js";
 
-export class MockAIProvider implements IAIProvider {
-  name = "mock";
+export { MockAIProvider } from "../mock/index.js";
 
-  async generateRequirements(content: string): Promise<Requirement> {
-    return {
-      id: `req-${Date.now()}`,
-      title: "Extracted Intent",
-      description: content.slice(0, 100),
-      scenarios: ["Scenario 1"],
-      tags: ["mock"],
-      createdAt: new Date().toISOString(),
-    };
+export type ProviderName =
+  | "openai"
+  | "gemini"
+  | "anthropic"
+  | "ollama"
+  | "openai-compatible"
+  | "9router"
+  | "mock";
+
+export interface GetAIProviderOptions {
+  provider?: string;
+  model?: string;
+  fastModel?: string;
+  strongModel?: string;
+  baseUrl?: string;
+  apiKey?: string;
+  timeoutMs?: number;
+  maxRetries?: number;
+  telemetry?: TelemetryCollector;
+}
+
+/**
+ * Strict precedence AI provider resolver:
+ * 1. Explicit options.provider (CLI / programmatic)
+ * 2. AI_PROVIDER environment variable
+ * 3. Single-credential auto-detection (OpenAI -> Gemini -> Anthropic -> 9Router -> Ollama)
+ * 4. Fails loudly with ProviderError (exit code 3) unless `mock` is explicitly requested or no provider env is configured for offline mode.
+ */
+export function getAIProvider(options: GetAIProviderOptions = {}): IAIProvider {
+  const explicit = (options.provider || process.env.AI_PROVIDER || "").trim().toLowerCase();
+
+  if (explicit) {
+    return createProviderByName(explicit, options);
   }
 
-  async generateTestCases(context: TestDesignContext): Promise<TestCase[]> {
-    const { requirement, uiEvidence } = context;
+  // Auto-detect only when neither options.provider nor AI_PROVIDER is set
+  if (process.env.OPENAI_API_KEY) return createProviderByName("openai", options);
+  if (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY) return createProviderByName("gemini", options);
+  if (process.env.ANTHROPIC_API_KEY) return createProviderByName("anthropic", options);
+  if (process.env.NINE_ROUTER_AUTH_TOKEN || process.env.NINE_ROUTER_BASE_URL) {
+    return createProviderByName("9router", options);
+  }
+  if (process.env.OLLAMA_BASE_URL) return createProviderByName("ollama", options);
 
-    // Generate steps that reference actual discovered elements when available
-    const steps: TestCase["steps"] = [];
-    let stepNum = 1;
+  return new MockAIProvider();
+}
 
-    if (uiEvidence.length > 0) {
-      // Use discovered elements to build realistic test steps
-      const fillableElements = uiEvidence.filter((el) => el.tag === "input" || el.tag === "textarea");
-      const clickableElements = uiEvidence.filter((el) => el.tag === "button" || el.tag === "a" || el.role === "button");
+function createProviderByName(name: string, options: GetAIProviderOptions): IAIProvider {
+  switch (name) {
+    case "mock":
+      return new MockAIProvider();
 
-      for (const el of fillableElements) {
-        const name = el.name || el.attributes["placeholder"] || el.tag;
-        steps.push({
-          stepNumber: stepNum++,
-          action: `User enters value into ${name} field`,
-          expectedResult: `${name} field contains the entered value`,
-        });
+    case "openai":
+      return new OpenAIProvider({
+        apiKey: options.apiKey,
+        model: options.model,
+        fastModel: options.fastModel,
+        strongModel: options.strongModel,
+        baseUrl: options.baseUrl,
+        timeoutMs: options.timeoutMs,
+        maxRetries: options.maxRetries,
+        telemetry: options.telemetry,
+      });
+
+    case "gemini":
+      return new GeminiProvider({
+        apiKey: options.apiKey,
+        model: options.model,
+        fastModel: options.fastModel,
+        strongModel: options.strongModel,
+        baseUrl: options.baseUrl,
+        timeoutMs: options.timeoutMs,
+        maxRetries: options.maxRetries,
+        telemetry: options.telemetry,
+      });
+
+    case "anthropic":
+      return new AnthropicProvider({
+        apiKey: options.apiKey,
+        model: options.model,
+        fastModel: options.fastModel,
+        strongModel: options.strongModel,
+        baseUrl: options.baseUrl,
+        timeoutMs: options.timeoutMs,
+        maxRetries: options.maxRetries,
+        telemetry: options.telemetry,
+      });
+
+    case "ollama":
+      return new OllamaProvider({
+        baseUrl: options.baseUrl,
+        model: options.model,
+        timeoutMs: options.timeoutMs,
+        maxRetries: options.maxRetries,
+        telemetry: options.telemetry,
+      });
+
+    case "9router":
+      return new NineRouterProvider({
+        baseUrl: options.baseUrl,
+        authToken: options.apiKey,
+        model: options.model,
+        fastModel: options.fastModel,
+        strongModel: options.strongModel,
+        timeoutMs: options.timeoutMs,
+        maxRetries: options.maxRetries,
+        telemetry: options.telemetry,
+      });
+
+    case "openai-compatible": {
+      const baseUrl = options.baseUrl || process.env.OPENAI_BASE_URL;
+      if (!baseUrl) {
+        throw new ProviderError(
+          'Provider "openai-compatible" requires OPENAI_BASE_URL (or config ai.baseUrl).'
+        );
       }
-
-      for (const el of clickableElements.slice(0, 2)) {
-        const name = el.name || el.text || el.tag;
-        steps.push({
-          stepNumber: stepNum++,
-          action: `User clicks ${name}`,
-          expectedResult: `Application responds to ${name} click`,
-        });
-      }
-    }
-
-    if (steps.length === 0) {
-      steps.push({
-        stepNumber: 1,
-        action: "Perform primary interaction",
-        expectedResult: "Target state is displayed correctly",
+      const model = options.model || process.env.AI_MODEL || "gpt-4o-mini";
+      return new BaseLLMProvider({
+        transport: new OpenAICompatibleTransport({
+          name: "openai-compatible",
+          baseUrl,
+          apiKey: options.apiKey || process.env.OPENAI_API_KEY,
+          timeoutMs: options.timeoutMs,
+          maxRetries: options.maxRetries,
+        }),
+        fastModel: options.fastModel || model,
+        strongModel: options.strongModel || model,
+        telemetry: options.telemetry,
       });
     }
 
-    return [
-      {
-        id: `tc-${Date.now()}-1`,
-        requirementId: requirement.id,
-        title: `Verify ${requirement.title}`,
-        description: requirement.description,
-        preconditions: [requirement.targetUrl ? `User navigates to ${requirement.targetUrl}` : "User opens the application"],
-        steps,
-        priority: "high",
-        tags: ["smoke", "regression"],
-      },
-    ];
+    default:
+      throw new ProviderError(
+        `Unknown AI provider "${name}". Supported: openai, gemini, anthropic, ollama, openai-compatible, 9router, mock.`
+      );
   }
-
-  async generateBDD(testCases: TestCase[]): Promise<BDDFeature> {
-    return {
-      id: `feat-${Date.now()}`,
-      title: "Feature Automation",
-      tags: ["@automated"],
-      scenarios: testCases.map((tc) => ({
-        id: tc.id,
-        title: tc.title,
-        tags: ["@automated"],
-        steps: [
-          { keyword: "Given" as const, text: tc.preconditions[0] || "application is ready" },
-          { keyword: "When" as const, text: tc.steps[0]?.action || "action is performed" },
-          { keyword: "Then" as const, text: tc.steps[0]?.expectedResult || "result is verified" },
-        ],
-      })),
-    };
-  }
-
-  async repairLocator(failedSelector: string, _pageSnapshot: string): Promise<string> {
-    return `[data-testid="repaired-${failedSelector.replace(/[^a-zA-Z0-9]/g, "")}"]`;
-  }
-}
-
-export function getAIProvider(): IAIProvider {
-  const provider = (process.env.AI_PROVIDER || "").toLowerCase();
-
-  if (provider === "9router" || process.env.NINE_ROUTER_AUTH_TOKEN || process.env.NINE_ROUTER_BASE_URL) {
-    return new NineRouterProvider();
-  }
-
-  if (provider === "openai" && process.env.OPENAI_API_KEY) {
-    return new OpenAIProvider(process.env.OPENAI_API_KEY, process.env.AI_MODEL || "gpt-4o");
-  }
-
-  if (provider === "gemini" && process.env.GEMINI_API_KEY) {
-    return new GeminiProvider(process.env.GEMINI_API_KEY, process.env.AI_MODEL || "gemini-1.5-pro");
-  }
-
-  return new MockAIProvider();
 }

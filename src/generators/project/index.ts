@@ -1,20 +1,67 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import type { BDDFeature, UIElement, AutomationAction } from "../../core/models/index.js";
+import type {
+  AutomationAction,
+  BDDFeature,
+  RoutePageEvidence,
+  UIElement,
+  VerifiedTraceIR,
+} from "../../core/schemas/index.js";
+import { assertInsideWorkspace } from "../../core/security/index.js";
+import { ActionResolver } from "../../resolver/action/index.js";
 import { BDDGenerator } from "../bdd/index.js";
 import { PlaywrightGenerator } from "../playwright/index.js";
-import { PageObjectGenerator, generateBasePageContent } from "../page-object/index.js";
-import { FixtureGenerator } from "../fixture/index.js";
-import { StepDefinitionGenerator } from "../steps/index.js";
-import { ActionResolver } from "../../resolver/action/index.js";
+import { PageObjectGenerator } from "../page-object/index.js";
+import { generateBasePageContent } from "../page-object/base-page.js";
+import {
+  FixtureGenerator,
+  mergeFixtureEntries,
+  scanWorkspacePages,
+  type PageFixtureEntry,
+} from "../fixture/index.js";
+import {
+  StepDefinitionGenerator,
+  scanExistingStepPatterns,
+} from "../steps/index.js";
+import { detectImportExtension, toKebabSlug } from "../emitter/index.js";
 
-export interface SuiteGeneratorOptions {
-  targetUrl?: string;
-  discoveredElements?: UIElement[];
-  mode?: "enterprise" | "standalone";
-  baseDir?: string;
+export interface GeneratedArtifacts {
+  featureFile: string;
+  specFile?: string;
+  pageObjectFile?: string;
+  pageObjectFiles: string[];
+  stepFile?: string;
+  fixtureFile?: string;
+  fixtureRegistryFile?: string;
+  plannedFiles: Array<{ path: string; action: "create" | "update" | "skip" }>;
+  dryRun: boolean;
 }
 
+export interface ProjectGeneratorOptions {
+  mode?: "enterprise" | "standalone";
+  targetUrl?: string;
+  baseDir?: string;
+  featuresDir?: string;
+  pagesDir?: string;
+  stepsDir?: string;
+  fixturesDir?: string;
+  moduleFormat?: "auto" | "esm" | "cjs";
+  policy?: "strict" | "warn";
+  errorSelector?: string;
+  titleSelector?: string;
+  dryRun?: boolean;
+  traceIR?: VerifiedTraceIR;
+}
+
+/**
+ * Pure-compiler ProjectGenerator with:
+ * - Workspace path-jail on every write (`assertInsideWorkspace`)
+ * - Idempotent multi-feature fixture merging (`pages.generated.ts` + create-once `base.fixture.ts`)
+ * - Route-based Multi-Page Object generation when `VerifiedTraceIR` captures multiple routes
+ * - Global step deduplication across workspace `*.steps.ts` (prevents `bddgen` duplicate-step crash)
+ * - Clean enterprise output (stops dumping duplicate `generated/*.spec.ts` in enterprise mode)
+ * - Full `--dry-run` preview mode (computes exact file plan without writing to disk)
+ */
 export class ProjectGenerator {
   private bddGen = new BDDGenerator();
   private playwrightGen = new PlaywrightGenerator();
@@ -23,114 +70,186 @@ export class ProjectGenerator {
   private stepGen = new StepDefinitionGenerator();
   private actionResolver = new ActionResolver();
 
-  async generateSuite(
-    outDir: string,
+  async generate(
     feature: BDDFeature,
-    options: SuiteGeneratorOptions = {}
-  ): Promise<{
-    featureFile: string;
-    specFile?: string;
-    pageObjectFile?: string;
-    stepFile?: string;
-    fixtureFile?: string;
-  }> {
-    const safeName = feature.title.toLowerCase().replace(/[^a-z0-9]/g, "-").replace(/-+/g, "-");
-    const safeClassName = feature.title.replace(/[^a-zA-Z0-9]/g, "");
-    const pageClassName = safeClassName.endsWith("Page") ? safeClassName : `${safeClassName}Page`;
-    const pagePropName = pageClassName.charAt(0).toLowerCase() + pageClassName.slice(1);
-    const pageFileName = `${safeName}.page.ts`;
-
-    const discoveredElements = options.discoveredElements || [];
+    outputDir: string,
+    discoveredElements: UIElement[] = [],
+    options: ProjectGeneratorOptions = {}
+  ): Promise<GeneratedArtifacts> {
     const mode = options.mode || "enterprise";
-    const baseDir = options.baseDir || process.cwd();
+    const baseDir = path.resolve(options.baseDir || process.cwd());
+    const outDir = assertInsideWorkspace(baseDir, outputDir);
+    const dryRun = options.dryRun ?? false;
+    const safeName = toKebabSlug(feature.title, "feature");
+    const importExt = await detectImportExtension(baseDir, options.moduleFormat ?? "auto");
+    const policy = options.policy ?? "strict";
 
-    // 1. Output Gherkin Feature File
-    const featureContent = this.bddGen.formatGherkin(feature);
-    const featurePath = path.join(outDir, `${safeName}.feature`);
-    await fs.mkdir(path.dirname(featurePath), { recursive: true });
-    await fs.writeFile(featurePath, featureContent, "utf-8");
-
-    // 2. Resolve BDD steps to AutomationActions
+    // Build scenario -> AutomationAction[] map (preferring VerifiedTraceIR from Execute-then-Compile!)
     const resolvedActions = new Map<string, AutomationAction[]>();
-    for (const scenario of feature.scenarios) {
-      const actions = this.actionResolver.resolveScenario(
-        scenario.steps,
-        discoveredElements,
-        options.targetUrl
-      );
-      resolvedActions.set(scenario.id, actions);
+    if (options.traceIR) {
+      for (const scenario of feature.scenarios) {
+        resolvedActions.set(scenario.id, options.traceIR.actionsByScenario[scenario.id] || []);
+      }
+    } else {
+      for (const scenario of feature.scenarios) {
+        const actions = this.actionResolver.resolveScenario(
+          scenario.steps,
+          discoveredElements,
+          options.targetUrl || feature.targetUrl
+        );
+        resolvedActions.set(scenario.id, actions);
+      }
     }
 
-    // 3. Output Standalone Playwright Test Spec File
-    const specContent = this.playwrightGen.generateSpec(feature, resolvedActions, options.targetUrl);
-    const specPath = path.join(outDir, `${safeName}.spec.ts`);
-    await fs.writeFile(specPath, specContent, "utf-8");
+    const featureContent = this.bddGen.formatGherkin(feature, resolvedActions);
+    const plannedWrites: Array<{ path: string; content: string; createOnly?: boolean }> = [];
 
-    let poPath: string | undefined;
-    let stepPath: string | undefined;
-    let fixturePath: string | undefined;
+    let featureFile: string;
+    let specFile: string | undefined;
+    let stepFile: string | undefined;
+    let fixtureFile: string | undefined;
+    let fixtureRegistryFile: string | undefined;
+    const pageObjectFiles: string[] = [];
 
     if (mode === "enterprise") {
-      // 4. Output BasePage if not exists in src/pages/
-      const srcPagesDir = path.join(baseDir, "src", "pages");
-      await fs.mkdir(srcPagesDir, { recursive: true });
-      const basePagePath = path.join(srcPagesDir, "base.page.ts");
-      try {
-        await fs.access(basePagePath);
-      } catch {
-        await fs.writeFile(basePagePath, generateBasePageContent(), "utf-8");
+      const featuresDir = assertInsideWorkspace(baseDir, options.featuresDir || path.join(baseDir, "features"));
+      const pagesDir = assertInsideWorkspace(baseDir, options.pagesDir || path.join(baseDir, "src", "pages"));
+      const stepsDir = assertInsideWorkspace(baseDir, options.stepsDir || path.join(baseDir, "src", "steps"));
+      const fixturesDir = assertInsideWorkspace(baseDir, options.fixturesDir || path.join(baseDir, "src", "fixtures"));
+
+      // 1. Feature file in features/
+      featureFile = assertInsideWorkspace(featuresDir, path.join(featuresDir, `${safeName}.feature`));
+      plannedWrites.push({ path: featureFile, content: featureContent });
+
+      // 2. BasePage (create once — never overwrite user customizations)
+      const basePagePath = assertInsideWorkspace(pagesDir, path.join(pagesDir, "base.page.ts"));
+      plannedWrites.push({
+        path: basePagePath,
+        content: generateBasePageContent({
+          errorSelector: options.errorSelector,
+          titleSelector: options.titleSelector,
+        }),
+        createOnly: true,
+      });
+
+      // 3. Route-based Multi-Page Objects (if traceIR visited >= 2 distinct routes) or single feature POM
+      const routes: RoutePageEvidence[] =
+        options.traceIR && options.traceIR.routes.length > 0
+          ? options.traceIR.routes
+          : [
+              {
+                routeKey: "/",
+                pageUrl: options.targetUrl || feature.targetUrl || "",
+                pageName: feature.title,
+                elements: discoveredElements,
+              },
+            ];
+
+      const newFixtureEntries: PageFixtureEntry[] = [];
+      for (const route of routes) {
+        const pageTitle = routes.length > 1 ? route.pageName : feature.title;
+        const meta = this.poGen.buildPageObject(pageTitle, route.elements, {
+          targetUrl: route.pageUrl || options.targetUrl,
+          importExt,
+          extendBasePage: true,
+        });
+        const poPath = assertInsideWorkspace(pagesDir, path.join(pagesDir, meta.fileName));
+        pageObjectFiles.push(poPath);
+        plannedWrites.push({ path: poPath, content: meta.content });
+        newFixtureEntries.push({
+          className: meta.className,
+          fileName: meta.fileName,
+          propName: meta.propName,
+        });
       }
 
-      // 5. Output Enterprise Page Object in src/pages/
-      const poContent = this.poGen.generateEnterprisePage(feature.title, discoveredElements, {
-        targetUrl: options.targetUrl,
+      // 4. Idempotent multi-feature fixture registry (`pages.generated.ts`) + user-owned `base.fixture.ts`
+      const existingPages = await scanWorkspacePages(pagesDir);
+      const mergedPages = mergeFixtureEntries(existingPages, newFixtureEntries);
+
+      fixtureRegistryFile = assertInsideWorkspace(fixturesDir, path.join(fixturesDir, "pages.generated.ts"));
+      plannedWrites.push({
+        path: fixtureRegistryFile,
+        content: this.fixtureGen.generatePagesRegistry(mergedPages, importExt),
       });
-      poPath = path.join(srcPagesDir, pageFileName);
-      await fs.writeFile(poPath, poContent, "utf-8");
 
-      // 6. Output / Update base.fixture.ts in src/fixtures/
-      const srcFixturesDir = path.join(baseDir, "src", "fixtures");
-      await fs.mkdir(srcFixturesDir, { recursive: true });
-      fixturePath = path.join(srcFixturesDir, "base.fixture.ts");
-      const fixtureContent = this.fixtureGen.generateBaseFixture([
-        {
-          className: pageClassName,
-          fileName: pageFileName,
-          propName: pagePropName,
-        },
-      ]);
-      await fs.writeFile(fixturePath, fixtureContent, "utf-8");
+      fixtureFile = assertInsideWorkspace(fixturesDir, path.join(fixturesDir, "base.fixture.ts"));
+      plannedWrites.push({
+        path: fixtureFile,
+        content: this.fixtureGen.generateUserOwnedBaseFixture(importExt),
+        createOnly: true,
+      });
 
-      // 7. Output Step Definitions in src/steps/ (unified with ActionResolver)
-      const srcStepsDir = path.join(baseDir, "src", "steps");
-      await fs.mkdir(srcStepsDir, { recursive: true });
+      // 5. Globally deduplicated Step Definitions
+      const stepFileName = `${safeName}.steps.ts`;
+      stepFile = assertInsideWorkspace(stepsDir, path.join(stepsDir, stepFileName));
+      const existingPatterns = await scanExistingStepPatterns(stepsDir, stepFileName);
       const stepContent = this.stepGen.generateStepDefinitions(feature, {
-        pageFixtureName: pagePropName,
-        targetUrl: options.targetUrl,
+        targetUrl: options.targetUrl || feature.targetUrl,
+        importExt,
         resolvedActions,
+        existingStepPatterns: existingPatterns,
+        policy,
       });
-      stepPath = path.join(srcStepsDir, `${safeName}.steps.ts`);
-      await fs.writeFile(stepPath, stepContent, "utf-8");
+      plannedWrites.push({ path: stepFile, content: stepContent });
+    } else {
+      // Standalone mode: write cleanly into outputDir ONLY
+      featureFile = assertInsideWorkspace(outDir, path.join(outDir, `${safeName}.feature`));
+      plannedWrites.push({ path: featureFile, content: featureContent });
 
-      // Also ensure features/ directory has the feature file
-      const rootFeaturesDir = path.join(baseDir, "features");
-      await fs.mkdir(rootFeaturesDir, { recursive: true });
-      await fs.writeFile(path.join(rootFeaturesDir, `${safeName}.feature`), featureContent, "utf-8");
-    } else if (discoveredElements.length > 0) {
-      // Standalone mode: write to generated/pages/
-      const pagesDir = path.join(outDir, "pages");
-      await fs.mkdir(pagesDir, { recursive: true });
-      poPath = path.join(pagesDir, `${safeClassName}Page.ts`);
-      const poContent = this.playwrightGen.generatePageObject(feature.title, discoveredElements);
-      await fs.writeFile(poPath, poContent, "utf-8");
+      specFile = assertInsideWorkspace(outDir, path.join(outDir, `${safeName}.spec.ts`));
+      const specContent = this.playwrightGen.generateSpec(feature, resolvedActions, {
+        targetUrl: options.targetUrl || feature.targetUrl,
+        policy,
+      });
+      plannedWrites.push({ path: specFile, content: specContent });
+
+      if (discoveredElements.length > 0) {
+        const meta = this.poGen.buildPageObject(feature.title, discoveredElements, {
+          targetUrl: options.targetUrl || feature.targetUrl,
+          importExt,
+          extendBasePage: false,
+        });
+        const poPath = assertInsideWorkspace(outDir, path.join(outDir, "pages", meta.fileName));
+        pageObjectFiles.push(poPath);
+        plannedWrites.push({ path: poPath, content: meta.content });
+      }
+    }
+
+    const plannedFiles: GeneratedArtifacts["plannedFiles"] = [];
+
+    for (const item of plannedWrites) {
+      let exists = false;
+      try {
+        await fs.access(item.path);
+        exists = true;
+      } catch {
+        exists = false;
+      }
+
+      if (item.createOnly && exists) {
+        plannedFiles.push({ path: item.path, action: "skip" });
+        continue;
+      }
+
+      plannedFiles.push({ path: item.path, action: exists ? "update" : "create" });
+
+      if (!dryRun) {
+        await fs.mkdir(path.dirname(item.path), { recursive: true });
+        await fs.writeFile(item.path, item.content, "utf-8");
+      }
     }
 
     return {
-      featureFile: featurePath,
-      specFile: specPath,
-      pageObjectFile: poPath,
-      stepFile: stepPath,
-      fixtureFile: fixturePath,
+      featureFile,
+      specFile,
+      pageObjectFile: pageObjectFiles[0],
+      pageObjectFiles,
+      stepFile,
+      fixtureFile,
+      fixtureRegistryFile,
+      plannedFiles,
+      dryRun,
     };
   }
 }

@@ -1,230 +1,142 @@
-import type { BDDFeature, UIElement, AutomationAction } from "../../core/schemas/index.js";
+import type { AutomationAction, BDDFeature, UIElement } from "../../core/schemas/index.js";
+import { compileTargetToPlaywrightCode } from "../../crawler/locators/index.js";
+import { PageObjectGenerator } from "../page-object/index.js";
+import { tsComment, tsSafeRegex, tsString } from "../emitter/index.js";
+
+export interface PlaywrightSpecOptions {
+  targetUrl?: string;
+  policy?: "strict" | "warn";
+}
 
 /**
- * PlaywrightGenerator produces .spec.ts and Page Object files.
+ * Generates clean, injection-safe, strict-TypeScript standalone Playwright `.spec.ts` files.
  *
- * In 0.3.0, spec generation is driven by AutomationAction[] (the IR),
- * NOT by hardcoded selector heuristics. This makes the generator
- * fully generic — it works for any web application, not just SauceDemo.
+ * - Never emits `test.fail(true)` (which flips broken tests into false-green CI passes!).
+ * - Emits explicit `throw new Error('[SENTINEL:UNRESOLVED] ...')` (strict) or `test.fixme()` (warn).
+ * - Uses `PageObjectGenerator` (constructor-initialized locators) so standalone POMs compile cleanly with 0 TS2729 errors.
  */
 export class PlaywrightGenerator {
-  /**
-   * Generate a Page Object class from discovered UI elements.
-   */
-  generatePageObject(featureName: string, discoveredElements: UIElement[] = []): string {
-    const cleanFeatureName = featureName.replace(/[^a-zA-Z0-9]/g, "");
-    const className = cleanFeatureName.endsWith("Page") ? cleanFeatureName : `${cleanFeatureName}Page`;
-    const locatorEntries: string[] = [];
+  private readonly poGen = new PageObjectGenerator();
 
-    for (const el of discoveredElements) {
-      const bestLocator = el.locators?.[0]?.selector;
-      if (bestLocator) {
-        let baseName = el.name || el.tag || "element";
-        baseName = baseName.replace(/[^a-zA-Z0-9]+(.)/g, (_, chr) => chr.toUpperCase()).replace(/[^a-zA-Z0-9]/g, "");
-        let varName = baseName.charAt(0).toLowerCase() + baseName.slice(1);
-
-        if (el.tag === "input" && !varName.toLowerCase().endsWith("input")) {
-          varName += "Input";
-        } else if (el.tag === "button" && !varName.toLowerCase().endsWith("button")) {
-          varName += "Button";
-        }
-
-        locatorEntries.push(`  readonly ${varName} = this.page.locator('${bestLocator}');`);
-      }
-    }
-
-    return `import { type Page, expect } from '@playwright/test';
-
-export class ${className} {
-  constructor(readonly page: Page) {}
-
-${locatorEntries.join("\n")}
-
-  async goto(url: string = '/') {
-    await this.page.goto(url);
+  generatePageObject(title: string, elements: UIElement[], targetUrl?: string): string {
+    return this.poGen.buildPageObject(title, elements, {
+      targetUrl,
+      extendBasePage: false,
+    }).content;
   }
 
-  async waitForPageLoad() {
-    await this.page.waitForLoadState('domcontentloaded');
-  }
-}
-`;
-  }
-
-  /**
-   * Generate a complete .spec.ts from a BDDFeature + resolved actions per scenario.
-   *
-   * @param feature - The BDD feature model
-   * @param resolvedActions - Map of scenario ID → AutomationAction[]
-   * @param targetUrl - Fallback URL if not in actions
-   */
   generateSpec(
     feature: BDDFeature,
     resolvedActions: Map<string, AutomationAction[]>,
-    targetUrl?: string
+    targetUrlOrOptions?: string | PlaywrightSpecOptions
   ): string {
-    const testCases = feature.scenarios
-      .filter((s) => s.title.toLowerCase() !== "scenarios" && s.title.toLowerCase() !== "overview")
-      .map((scenario) => {
-        const actions = resolvedActions.get(scenario.id) || [];
-        const lines = this.actionsToPlaywright(actions, targetUrl);
+    const opts: PlaywrightSpecOptions =
+      typeof targetUrlOrOptions === "string"
+        ? { targetUrl: targetUrlOrOptions }
+        : targetUrlOrOptions ?? {};
+    const policy = opts.policy ?? "strict";
 
-        return `  test('${scenario.title.replace(/'/g, "\\'")}', async ({ page }) => {
-${lines.join("\n")}
-  });`;
-      })
-      .join("\n\n");
+    const lines: string[] = [
+      `import { test, expect } from '@playwright/test';`,
+      ``,
+      `test.describe(${tsString(feature.title)}, () => {`,
+    ];
 
-    return `import { test, expect } from '@playwright/test';
-
-test.describe('${feature.title.replace(/'/g, "\\'")}', () => {
-${testCases}
-});
-`;
-  }
-
-  /**
-   * Convert a list of AutomationActions into Playwright code lines.
-   * This is the core deterministic transformation — no heuristics, no hardcoding.
-   */
-  private actionsToPlaywright(actions: AutomationAction[], fallbackUrl?: string): string[] {
-    const lines: string[] = [];
-    let hasNavigated = false;
-
-    for (const action of actions) {
-      if (action.comment) {
-        lines.push(`    // ${action.comment}`);
-      }
-
-      switch (action.type) {
-        case "navigate": {
-          const url = action.value || fallbackUrl || "/";
-          lines.push(`    await page.goto('${url}');`);
-          lines.push(`    await page.waitForLoadState('domcontentloaded');`);
-          hasNavigated = true;
-          break;
-        }
-
-        case "fill": {
-          const locator = action.target?.locator;
-          const value = action.value || "";
-          if (locator) {
-            lines.push(`    await page.locator('${locator}').fill('${value}');`);
-          } else {
-            const semantic = action.target?.semantic || "input";
-            lines.push(`    // ❌ Strict Resolution Policy: UI evidence missing for "${semantic}"`);
-            lines.push(`    test.fail(true, 'Strict Resolution Policy: UI evidence missing for "${semantic}"');`);
-          }
-          break;
-        }
-
-        case "click": {
-          const locator = action.target?.locator;
-          if (locator) {
-            lines.push(`    await page.locator('${locator}').click();`);
-          } else {
-            const semantic = action.target?.semantic || "button";
-            lines.push(`    // ❌ Strict Resolution Policy: UI evidence missing for "${semantic}"`);
-            lines.push(`    test.fail(true, 'Strict Resolution Policy: UI evidence missing for "${semantic}"');`);
-          }
-          break;
-        }
-
-        case "select": {
-          const locator = action.target?.locator;
-          const value = action.value || "";
-          if (locator) {
-            lines.push(`    await page.locator('${locator}').selectOption('${value}');`);
-          } else {
-            const semantic = action.target?.semantic || "dropdown";
-            lines.push(`    // ❌ Strict Resolution Policy: UI evidence missing for "${semantic}"`);
-            lines.push(`    test.fail(true, 'Strict Resolution Policy: UI evidence missing for "${semantic}"');`);
-          }
-          break;
-        }
-
-        case "assert_visible": {
-          const locator = action.target?.locator;
-          if (locator) {
-            lines.push(`    await expect(page.locator('${locator}')).toBeVisible();`);
-          } else {
-            const semantic = action.target?.semantic || "element";
-            lines.push(`    // ❌ Strict Resolution Policy: UI evidence missing for "${semantic}"`);
-            lines.push(`    test.fail(true, 'Strict Resolution Policy: UI evidence missing for "${semantic}"');`);
-          }
-          break;
-        }
-
-        case "assert_text": {
-          const locator = action.target?.locator;
-          const expected = action.expected || "";
-          if (locator) {
-            lines.push(`    await expect(page.locator('${locator}').first()).toContainText('${expected.replace(/'/g, "\\'")}');`);
-          } else if (expected) {
-            lines.push(`    await expect(page.getByText('${expected.replace(/'/g, "\\'")}').first()).toBeVisible();`);
-          } else {
-            const semantic = action.target?.semantic || "text";
-            lines.push(`    // ❌ Strict Resolution Policy: UI evidence missing for "${semantic}"`);
-            lines.push(`    test.fail(true, 'Strict Resolution Policy: UI evidence missing for "${semantic}"');`);
-          }
-          break;
-        }
-
-        case "assert_url": {
-          const expected = action.expected || ".*";
-          lines.push(`    await expect(page).toHaveURL(/${expected.replace(/\//g, "\\/")}/);`);
-          break;
-        }
-
-        case "wait": {
-          lines.push(`    await page.waitForLoadState('domcontentloaded');`);
-          break;
-        }
-
-        case "unresolved": {
-          const reason = action.resolution?.reasons?.join("; ") || "No matching DOM evidence or semantic action found";
-          lines.push(`    // ❌ UNRESOLVED STEP: ${action.comment || "Unknown"}`);
-          lines.push(`    // Reason: ${reason}`);
-          lines.push(`    test.fail(true, 'Step could not be resolved against live DOM evidence: ${this.escapeRegex(action.comment || "")}');`);
-          break;
-        }
-
-        case "custom": {
-          lines.push(`    // Custom action: ${action.value || "unspecified"}`);
-          break;
-        }
-      }
-    }
-
-    // If no navigate was found, prepend a goto
-    if (!hasNavigated && fallbackUrl) {
-      lines.unshift(`    await page.waitForLoadState('domcontentloaded');`);
-      lines.unshift(`    await page.goto('${fallbackUrl}');`);
-      lines.unshift(`    // Navigate to target application`);
-    }
-
-    return lines;
-  }
-
-  private escapeRegex(str: string): string {
-    return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  }
-
-  // ── Legacy compatibility ──────────────────────────────────────────────
-  // Kept for backward compatibility during migration. Remove in 0.4.0.
-  generatePlaywrightSpec(feature: BDDFeature, targetUrl?: string): string {
-    // Generate empty resolved actions — produces skeleton specs
-    const resolvedActions = new Map<string, AutomationAction[]>();
     for (const scenario of feature.scenarios) {
-      const actions: AutomationAction[] = [];
-      for (const step of scenario.steps) {
-        actions.push({
-          type: "wait",
-          comment: `${step.keyword} ${step.text}`,
-        });
+      const actions = resolvedActions.get(scenario.id) || [];
+      lines.push(`  test(${tsString(scenario.title)}, async ({ page }) => {`);
+
+      if (actions.length === 0) {
+        lines.push(`    throw new Error(${tsString(`[SENTINEL:UNRESOLVED] Scenario "${scenario.title}" has no steps`)});`);
+      } else {
+        for (const action of actions) {
+          if (action.comment) {
+            lines.push(`    // ${tsComment(action.comment)}`);
+          }
+          if (action.resolution?.status === "ambiguous") {
+            const cands = action.resolution.candidates.map((c) => `${c.label} [${c.selector}]`).join(" | ");
+            lines.push(`    // ⚠️ AMBIGUOUS (${Math.round(action.resolution.confidence * 100)}%): ${tsComment(cands)}`);
+          }
+          lines.push(...this.renderAction(action, opts.targetUrl, policy));
+        }
       }
-      resolvedActions.set(scenario.id, actions);
+
+      lines.push(`  });`);
+      lines.push(``);
     }
-    return this.generateSpec(feature, resolvedActions, targetUrl);
+
+    lines.push(`});`);
+    lines.push(``);
+    return lines.join("\n");
+  }
+
+  private renderAction(
+    action: AutomationAction,
+    fallbackUrl: string | undefined,
+    policy: "strict" | "warn"
+  ): string[] {
+    const targetCode = compileTargetToPlaywrightCode(action.target?.locator, action.target?.spec, "page");
+
+    switch (action.type) {
+      case "navigate": {
+        const dest = action.value || fallbackUrl || "/";
+        return [`    await page.goto(${tsString(dest)}, { waitUntil: 'domcontentloaded' });`];
+      }
+      case "fill":
+        return [`    await ${targetCode}.fill(${tsString(action.value ?? "")});`];
+      case "clear":
+        return [`    await ${targetCode}.fill('');`];
+      case "click":
+        return [`    await ${targetCode}.click();`];
+      case "dblclick":
+        return [`    await ${targetCode}.dblclick();`];
+      case "select":
+        return [
+          `    await ${targetCode}.selectOption({ label: ${tsString(action.value ?? "")} }).catch(() => ${targetCode}.selectOption(${tsString(action.value ?? "")}));`,
+        ];
+      case "check":
+        return [`    await ${targetCode}.check();`];
+      case "uncheck":
+        return [`    await ${targetCode}.uncheck();`];
+      case "hover":
+        return [`    await ${targetCode}.hover();`];
+      case "press":
+        return [`    await page.keyboard.press(${tsString(action.value || "Enter")});`];
+      case "wait": {
+        const ms = Number.parseInt(action.value || "500", 10) || 500;
+        return [`    await page.waitForTimeout(${ms});`];
+      }
+      case "assert_url":
+        return [`    await expect(page).toHaveURL(${tsSafeRegex(action.expected || "/")});`];
+      case "assert_visible":
+        return [`    await expect(${targetCode}).toBeVisible();`];
+      case "assert_hidden":
+        return [`    await expect(${targetCode}).toBeHidden();`];
+      case "assert_text":
+        if (action.expected) {
+          return [`    await expect(${targetCode}).toContainText(${tsString(action.expected)});`];
+        }
+        return [`    await expect(${targetCode}).toBeVisible();`];
+      case "assert_value":
+        if (action.expected) {
+          return [`    await expect(${targetCode}).toHaveValue(${tsString(action.expected)});`];
+        }
+        return [`    await expect(${targetCode}).not.toHaveValue('');`];
+      case "unresolved":
+      default: {
+        const reason = tsComment(action.resolution?.reasons?.[0] || "No live UI evidence matched this step");
+        const msg = `[SENTINEL:UNRESOLVED] ${action.comment || "Unknown step"} — ${reason}`;
+        if (policy === "warn") {
+          return [
+            `    // ⚠️ UNRESOLVED: ${reason}`,
+            `    test.fixme(true, ${tsString(msg)});`,
+          ];
+        }
+        return [
+          `    // ❌ UNRESOLVED: ${reason}`,
+          `    throw new Error(${tsString(msg)});`,
+        ];
+      }
+    }
   }
 }

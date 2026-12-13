@@ -1,30 +1,48 @@
-import type { IAIProvider } from "../../core/contracts/index.js";
-import type { BDDFeature, Requirement, TestCase, TestDesignContext } from "../../core/models/index.js";
-import { MockAIProvider } from "../router/index.js";
+import { ProviderError } from "../../core/errors/index.js";
+import { BaseLLMProvider } from "../base.js";
+import { OpenAICompatibleTransport } from "../openai-compatible/index.js";
+import type { TelemetryCollector } from "../telemetry.js";
 
-export class OpenAIProvider implements IAIProvider {
-  name = "openai";
-  private fallback = new MockAIProvider();
+export interface OpenAIProviderOptions {
+  apiKey?: string;
+  model?: string;
+  fastModel?: string;
+  strongModel?: string;
+  baseUrl?: string;
+  timeoutMs?: number;
+  maxRetries?: number;
+  telemetry?: TelemetryCollector;
+}
 
-  constructor(private readonly apiKey?: string, private readonly model: string = "gpt-4o") {}
+export class OpenAIProvider extends BaseLLMProvider {
+  constructor(apiKeyOrOptions?: string | OpenAIProviderOptions, modelArg?: string) {
+    const opts: OpenAIProviderOptions =
+      typeof apiKeyOrOptions === "string"
+        ? { apiKey: apiKeyOrOptions, model: modelArg }
+        : apiKeyOrOptions ?? {};
 
-  async generateRequirements(content: string): Promise<Requirement> {
-    if (!this.apiKey) {
-      return this.fallback.generateRequirements(content);
+    const apiKey = opts.apiKey || process.env.OPENAI_API_KEY;
+    if (!apiKey) {
+      throw new ProviderError(
+        'OpenAIProvider requires OPENAI_API_KEY. Set OPENAI_API_KEY or pass "--provider mock" for offline runs.'
+      );
     }
-    // Phase 1 implementation placeholder for OpenAI SDK client
-    return this.fallback.generateRequirements(content);
-  }
 
-  async generateTestCases(context: TestDesignContext): Promise<TestCase[]> {
-    return this.fallback.generateTestCases(context);
-  }
+    const baseUrl = opts.baseUrl || process.env.OPENAI_BASE_URL || "https://api.openai.com/v1";
+    const defaultModel = opts.model || process.env.AI_MODEL || "gpt-4o-mini";
 
-  async generateBDD(testCases: TestCase[]): Promise<BDDFeature> {
-    return this.fallback.generateBDD(testCases);
-  }
-
-  async repairLocator(failedSelector: string, pageSnapshot: string): Promise<string> {
-    return this.fallback.repairLocator(failedSelector, pageSnapshot);
+    super({
+      transport: new OpenAICompatibleTransport({
+        name: "openai",
+        baseUrl,
+        apiKey,
+        timeoutMs: opts.timeoutMs,
+        maxRetries: opts.maxRetries,
+        supportsJsonObjectFormat: true,
+      }),
+      fastModel: opts.fastModel || process.env.AI_MODEL_FAST || defaultModel,
+      strongModel: opts.strongModel || process.env.AI_MODEL_STRONG || opts.model || process.env.AI_MODEL || "gpt-4o",
+      telemetry: opts.telemetry,
+    });
   }
 }

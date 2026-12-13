@@ -1,7 +1,7 @@
 {
   "name": "karsa-sentinel",
-  "version": "0.4.1",
-  "description": "Autonomous AI QA automation agent that transforms product intent into validated Playwright BDD test suites",
+  "version": "1.0.0",
+  "description": "Evidence-first AI QA compiler that transforms manual test cases and product specs into verified, deterministic Playwright BDD test suites",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -17,9 +17,11 @@
   "files": [
     "dist",
     "README.md",
-    "LICENSE",
-    "assets"
+    "LICENSE"
   ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/skeithnight/karsa-sentinel.git"
@@ -29,52 +31,60 @@
   },
   "homepage": "https://github.com/skeithnight/karsa-sentinel#readme",
   "scripts": {
-    "build": "tsc",
-    "prepublishOnly": "npm run build && npm test && node scripts/prepare-npm-readme.js",
-    "postpublish": "node scripts/restore-readme.js",
-    "start": "tsx src/cli/index.ts",
-    "test": "bddgen && playwright test",
-    "test:watch": "vitest",
-    "test:unit": "vitest run tests/unit",
-    "test:generate": "tsx src/cli/index.ts generate",
+    "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
+    "build": "npm run clean && tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
-    "bdd:gen": "bddgen",
-    "generate": "karsa-sentinel generate ./docs/examples/login.md",
-    "generate:standalone": "karsa-sentinel generate ./docs/examples/login.md --mode=standalone",
-    "test:sentinel": "karsa-sentinel run",
-    "test:ui": "bddgen && playwright test --ui",
-    "test:headed": "bddgen && playwright test --headed",
-    "report": "playwright show-report"
+    "test": "vitest run",
+    "test:unit": "vitest run tests/unit",
+    "test:integration": "vitest run tests/integration",
+    "test:e2e": "vitest run tests/e2e",
+    "test:watch": "vitest",
+    "verify:docs": "node scripts/verify-docs.mjs",
+    "prepublishOnly": "npm run build && npm run typecheck && npm run test:unit",
+    "start": "tsx src/cli/index.ts",
+    "demo": "tsx src/cli/index.ts demo",
+    "doctor": "tsx src/cli/index.ts doctor"
   },
   "keywords": [
     "ai",
     "qa",
     "test-automation",
     "playwright",
+    "playwright-bdd",
     "cucumber",
     "bdd",
     "testing",
     "agent",
-    "crawler",
-    "self-repair"
+    "aria-snapshot",
+    "page-object-model",
+    "self-healing"
   ],
   "author": "skeithnight",
   "license": "MIT",
   "dependencies": {
-    "@cucumber/cucumber": "^11.2.0",
-    "@playwright/test": "^1.50.1",
     "commander": "^13.1.0",
     "dotenv": "^16.4.7",
     "playwright": "^1.50.1",
-    "playwright-bdd": "^9.2.0",
     "zod": "^3.24.2"
   },
+  "peerDependencies": {
+    "@playwright/test": ">=1.50.0",
+    "playwright-bdd": ">=9.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@playwright/test": {
+      "optional": true
+    },
+    "playwright-bdd": {
+      "optional": true
+    }
+  },
   "devDependencies": {
+    "@playwright/test": "^1.50.1",
     "@types/node": "^22.20.1",
+    "playwright-bdd": "^9.2.0",
     "tsx": "^4.23.12",
     "typescript": "^5.9.3",
-    "vitest": "^3.0.5",
-    "@playwright/test": "^1.50.1",
-    "playwright-bdd": "^9.2.0"
+    "vitest": "^3.0.5"
   }
 }

@@ -1,44 +1,49 @@
+import { tsString } from "../emitter/index.js";
+
+export interface BasePageGeneratorOptions {
+  errorSelector?: string;
+  titleSelector?: string;
+}
+
 /**
- * Generates the abstract BasePage class used by all domain Page Objects.
+ * Generates an app-agnostic, ARIA-first BasePage with zero SauceDemo hardcoding.
  */
-export function generateBasePageContent(): string {
+export function generateBasePageContent(options: BasePageGeneratorOptions = {}): string {
+  const errorSelector = options.errorSelector || '[role="alert"], [data-test="error"], .error-message';
+  const titleSelector = options.titleSelector || 'h1, [data-test="title"], [role="heading"]';
+
   return `import { type Page, type Locator } from '@playwright/test';
 
 export abstract class BasePage {
   readonly page: Page;
-  readonly pageTitle: Locator;
-  readonly errorMessage: Locator;
+  protected readonly fields: Record<string, Locator> = {};
 
   constructor(page: Page) {
     this.page = page;
-    this.pageTitle = page.locator('[data-test="title"], .title, h1, .header_secondary_container');
-    this.errorMessage = page.locator('[data-test="error"], .error-message-container, [role="alert"]');
   }
 
-  async navigate(path: string = ''): Promise<void> {
-    await this.page.goto(path, { waitUntil: 'domcontentloaded' });
+  async navigate(url: string): Promise<void> {
+    await this.page.goto(url, { waitUntil: 'domcontentloaded' });
   }
 
-  async getErrorMessage(): Promise<string> {
-    try {
-      if (await this.errorMessage.first().isVisible()) {
-        return (await this.errorMessage.first().innerText()).trim();
-      }
-    } catch {
-      // ignore if not visible
+  async waitForReady(): Promise<void> {
+    await this.page.waitForLoadState('domcontentloaded');
+  }
+
+  getErrorMessage(): Locator {
+    return this.page.locator(${tsString(errorSelector)}).first();
+  }
+
+  getTitleText(): Locator {
+    return this.page.locator(${tsString(titleSelector)}).first();
+  }
+
+  async fillField(key: string, value: string): Promise<void> {
+    const field = this.fields[key];
+    if (!field) {
+      throw new Error(\`Unknown page field: "\${key}". Available: \${Object.keys(this.fields).join(', ')}\`);
     }
-    return '';
-  }
-
-  async getTitleText(): Promise<string> {
-    try {
-      if (await this.pageTitle.first().isVisible()) {
-        return (await this.pageTitle.first().innerText()).trim();
-      }
-    } catch {
-      // ignore
-    }
-    return '';
+    await field.fill(value);
   }
 }
 `;
