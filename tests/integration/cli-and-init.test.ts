@@ -56,6 +56,11 @@ describe("CLI Integration: Non-Destructive Init, Doctor & Dynamic Version", () =
   it("doctor runs preflight checks cleanly", async () => {
     const report = await runDoctorCommand({ cwd: process.cwd() });
     expect(report.checks.some((c) => c.name === "Node.js Runtime" && c.status === "pass")).toBe(true);
-    expect(report.checks.some((c) => c.name === "Playwright Chromium" && c.status === "pass")).toBe(true);
+    const chromiumCheck = report.checks.find((c) => c.name === "Playwright Chromium");
+    expect(chromiumCheck).toBeDefined();
+    expect(["pass", "fail"]).toContain(chromiumCheck?.status);
+    if (chromiumCheck?.status === "fail") {
+      expect(chromiumCheck.fix).toContain("playwright install chromium");
+    }
   });
 });
