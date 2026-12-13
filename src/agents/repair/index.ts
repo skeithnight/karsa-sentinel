@@ -1,87 +1,195 @@
-import { FailureAnalyzer, type FailureDiagnosis } from "../../execution/failure-analysis/index.js";
+import { promises as fs } from "node:fs";
+import type { CrawlOptions, IAIProvider, RepairProposalContext } from "../../core/contracts/index.js";
+import type { UIElement } from "../../core/schemas/index.js";
+import { validateSelectorGrammar } from "../../core/security/index.js";
 import { BrowserManager } from "../../crawler/browser/index.js";
-import { MockAIProvider } from "../../providers/router/index.js";
+import { PageExplorer } from "../../crawler/discovery/index.js";
 import { logger } from "../../core/logger/index.js";
-import type { IAIProvider } from "../../core/contracts/index.js";
-import type { UIElement } from "../../core/models/index.js";
 
-export interface LocatorValidationResult {
+export interface ValidationResult {
   isValid: boolean;
   count: number;
-  error?: string;
+  isVisible: boolean;
+  reason?: string;
 }
 
+/**
+ * Production-Safe RepairAgent:
+ * - Zero hardcoded typo shortcuts (removed "erroor" hack!)
+ * - Ranks repair candidates from live/cached ARIA+DOM elements via attribute + semantic similarity
+ * - Validates every candidate selector against strict grammar guard AND live browser route/auth state
+ * - Parses Playwright `error-context.md` when available for rich failure context
+ */
 export class RepairAgent {
-  private analyzer = new FailureAnalyzer();
-  private browserManager = new BrowserManager();
+  private readonly provider: IAIProvider;
 
-  constructor(private readonly aiProvider: IAIProvider = new MockAIProvider()) {}
-
-  diagnose(errorOutput: string): FailureDiagnosis {
-    return this.analyzer.diagnose(errorOutput);
+  constructor(provider: IAIProvider) {
+    this.provider = provider;
   }
 
-  async repairLocator(failedSelector: string, pageSnapshot: string): Promise<string> {
-    return this.aiProvider.repairLocator(failedSelector, pageSnapshot);
+  async readErrorContext(errorContextPath?: string): Promise<string | undefined> {
+    if (!errorContextPath) return undefined;
+    try {
+      return await fs.readFile(errorContextPath, "utf-8");
+    } catch {
+      return undefined;
+    }
   }
 
   /**
-   * Find alternative locator candidates from discovered UI elements
-   * when a locator fails during execution.
+   * Finds the highest-similarity replacement locator from live or cached UI elements.
    */
-  findRepairCandidate(failedSelector: string, discoveredElements: UIElement[]): string | undefined {
-    // 1. Fix common spelling errors or typos (e.g. erroor -> error, usename -> username)
-    if (failedSelector.includes("erroor")) {
-      return failedSelector.replace("erroor", "error");
-    }
+  findRepairCandidate(failedSelector: string, elements: UIElement[]): string | undefined {
+    if (!elements.length) return undefined;
+    const failedTokens = failedSelector
+      .toLowerCase()
+      .replace(/[\[\]"'=().,:#*]/g, " ")
+      .split(/[\s_-]+/)
+      .filter((t) => t.length >= 3 && !["data", "test", "testid", "role", "name", "button", "input"].includes(t));
 
-    // 2. Search discovered elements for closest matching attribute / locator
-    const cleanSelector = failedSelector.toLowerCase().replace(/[^a-z0-9_-]/g, "");
-    for (const el of discoveredElements) {
-      for (const loc of el.locators) {
-        if (loc.selector === failedSelector) continue;
-        const cleanCandidate = loc.selector.toLowerCase().replace(/[^a-z0-9_-]/g, "");
-        if (cleanCandidate.includes(cleanSelector) || cleanSelector.includes(cleanCandidate)) {
-          logger.debug("REPAIR:CANDIDATE", `Found candidate locator: ${loc.selector} for failed: ${failedSelector}`);
-          return loc.selector;
-        }
+    let bestSelector: string | undefined;
+    let bestScore = 0;
+
+    for (const el of elements) {
+      const candidateSel = el.locators[0]?.selector;
+      if (!candidateSel || candidateSel === failedSelector) continue;
+
+      const haystack = [
+        el.accessibleName || "",
+        el.text || "",
+        el.name || "",
+        ...Object.values(el.attributes),
+        candidateSel,
+      ]
+        .join(" ")
+        .toLowerCase();
+
+      let score = 0;
+      for (const tok of failedTokens) {
+        if (haystack.includes(tok)) score += 3;
+      }
+
+      // Bonus for matching semantic role/type (e.g., submit button -> submit button)
+      if (/submit|login|checkout|order|save|btn/i.test(failedSelector) && (el.tag === "button" || el.ariaRole === "button")) {
+        score += 2;
+      }
+      if (/user|email|pass|search|name/i.test(failedSelector) && (el.tag === "input" || el.tag === "textarea")) {
+        score += 2;
+      }
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestSelector = candidateSel;
       }
     }
 
-    return undefined;
+    return bestScore >= 2 ? bestSelector : undefined;
+  }
+
+  async proposeWithAI(context: RepairProposalContext): Promise<string | null> {
+    if (this.provider.name === "mock") {
+      const fallback = this.findRepairCandidate(context.failedSelector, context.candidateElements || []);
+      return fallback ?? null;
+    }
+
+    try {
+      const proposal = await this.provider.repairLocator(
+        context.failedSelector,
+        context.ariaSnapshot || context.errorOutput.slice(0, 2000),
+        context
+      );
+      const grammar = validateSelectorGrammar(proposal);
+      if (!grammar.valid) {
+        logger.debug("REPAIR:REJECTED_GRAMMAR", `Rejected AI locator "${proposal}": ${grammar.reason}`);
+        return null;
+      }
+      return proposal;
+    } catch (err) {
+      logger.debug("REPAIR:AI_ERROR", `AI repair proposal failed: ${(err as Error).message}`);
+      return null;
+    }
   }
 
   /**
-   * Browser Validation: Validates that a candidate selector resolves cleanly to a single
-   * visible interactive element on the live application before applying the patch.
+   * Captures live elements + ARIA snapshot from the failing route (honoring storageState & headers)
+   * and validates whether `candidateSelector` resolves uniquely (`count === 1`) and is visible.
    */
-  async validateLocatorOnPage(pageUrl: string, selector: string): Promise<LocatorValidationResult> {
+  async inspectAndValidate(
+    targetUrl: string,
+    candidateSelector: string | undefined,
+    crawlOptions: CrawlOptions = {}
+  ): Promise<{ validation?: ValidationResult; elements: UIElement[]; ariaSnapshot: string }> {
+    const browserManager = new BrowserManager();
+    const explorer = new PageExplorer();
     try {
-      logger.debug("REPAIR:VALIDATE", `Validating locator "${selector}" on ${pageUrl}`);
-      const page = await this.browserManager.createPage({ headless: true, timeout: 5000 });
-      await page.goto(pageUrl, { waitUntil: "domcontentloaded" });
+      const page = await browserManager.createPage(crawlOptions);
+      await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: crawlOptions.timeoutMs ?? 15000 });
+      await page.waitForTimeout(150);
 
-      const locator = page.locator(selector);
-      const count = await locator.count();
-      const isVisible = count > 0 ? await locator.first().isVisible().catch(() => false) : false;
+      const discovery = await explorer.discoverWithSnapshot(page, {
+        testIdAttribute: crawlOptions.testIdAttribute,
+        verifyUniqueness: true,
+      });
 
-      await this.browserManager.close();
+      let validation: ValidationResult | undefined;
+      if (candidateSelector) {
+        validation = await this.validateOnOpenPage(page, candidateSelector);
+      }
 
-      const isValid = count === 1 && isVisible;
-      logger.debug("REPAIR:VALIDATE_RESULT", `Locator "${selector}" count: ${count}, isVisible: ${isVisible}, isValid: ${isValid}`);
-
-      return {
-        isValid,
-        count,
-      };
+      await page.close();
+      return { validation, elements: discovery.elements, ariaSnapshot: discovery.ariaSnapshot };
     } catch (err) {
-      await this.browserManager.close().catch(() => {});
-      logger.warn(`Locator validation encountered error for "${selector}": ${err instanceof Error ? err.message : String(err)}`);
       return {
-        isValid: false,
-        count: 0,
-        error: err instanceof Error ? err.message : String(err),
+        validation: { isValid: false, count: 0, isVisible: false, reason: (err as Error).message },
+        elements: [],
+        ariaSnapshot: "",
       };
+    } finally {
+      await browserManager.close();
     }
+  }
+
+  async validateLocatorOnPage(
+    targetUrl: string,
+    selector: string,
+    crawlOptions: CrawlOptions = {}
+  ): Promise<ValidationResult> {
+    const grammar = validateSelectorGrammar(selector);
+    if (!grammar.valid) {
+      return { isValid: false, count: 0, isVisible: false, reason: grammar.reason };
+    }
+
+    const browserManager = new BrowserManager();
+    try {
+      const page = await browserManager.createPage(crawlOptions);
+      await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: crawlOptions.timeoutMs ?? 15000 });
+      await page.waitForTimeout(150);
+      const res = await this.validateOnOpenPage(page, selector);
+      await page.close();
+      return res;
+    } catch (err) {
+      return { isValid: false, count: 0, isVisible: false, reason: (err as Error).message };
+    } finally {
+      await browserManager.close();
+    }
+  }
+
+  private async validateOnOpenPage(page: import("playwright").Page, selector: string): Promise<ValidationResult> {
+    try {
+      const loc = page.locator(selector);
+      const count = await loc.count();
+      if (count !== 1) {
+        return { isValid: false, count, isVisible: false, reason: `Expected 1 match, found ${count}` };
+      }
+      const isVisible = await loc.first().isVisible({ timeout: 3000 });
+      return { isValid: isVisible, count, isVisible, reason: isVisible ? undefined : "Element is hidden" };
+    } catch (err) {
+      return { isValid: false, count: 0, isVisible: false, reason: (err as Error).message };
+    }
+  }
+
+  buildUnifiedDiff(filePath: string, beforeLine: string, afterLine: string, lineNumber?: number): string {
+    const header = `--- a/${filePath}\n+++ b/${filePath}\n@@ -${lineNumber || 1},1 +${lineNumber || 1},1 @@`;
+    return `${header}\n-${beforeLine}\n+${afterLine}`;
   }
 }

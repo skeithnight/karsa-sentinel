@@ -1,93 +1,115 @@
-import { promises as fs } from "node:fs";
 import crypto from "node:crypto";
 import path from "node:path";
-import type { Requirement } from "../../core/models/index.js";
+import { z } from "zod";
+import { RequirementSchema, type Requirement } from "../../core/schemas/index.js";
+import type { IMemoryStore } from "../../core/contracts/index.js";
+import { sanitizeId } from "../../core/security/index.js";
 import { logger } from "../../core/logger/index.js";
+import { FileMemoryStore } from "../store/index.js";
 
-export interface RequirementFingerprintResult {
-  hasChanged: boolean;
+const StoredRequirementSchema = RequirementSchema.extend({
+  fingerprint: z.string(),
+  updatedAt: z.string().datetime(),
+});
+
+export type StoredRequirement = z.infer<typeof StoredRequirementSchema>;
+
+export interface RequirementChangeResult {
+  changed: boolean;
   isNew: boolean;
-  fingerprint: string;
-  previousFingerprint?: string;
-  previousRequirement?: Requirement;
+  previous?: StoredRequirement;
+  currentFingerprint: string;
 }
 
+/**
+ * Deterministic slug-keyed Requirement Memory.
+ * Overwrites the canonical record for a requirement instead of leaking duplicate `req-${Date.now()}.json` files.
+ */
 export class RequirementMemory {
-  constructor(private readonly memoryDir: string = ".sentinel/memory/requirements") {}
+  private readonly store: IMemoryStore;
+  private readonly namespace = "requirements";
 
-  /**
-   * Computes a deterministic SHA-256 fingerprint for a requirement document.
-   */
-  getFingerprint(req: Requirement): string {
-    const payload = JSON.stringify({
-      title: req.title.trim().toLowerCase(),
+  constructor(baseDirOrStore?: string | IMemoryStore) {
+    if (typeof baseDirOrStore === "string") {
+      this.store = new FileMemoryStore(baseDirOrStore);
+    } else if (baseDirOrStore) {
+      this.store = baseDirOrStore;
+    } else {
+      this.store = new FileMemoryStore(path.join(process.cwd(), ".sentinel", "memory"));
+    }
+  }
+
+  computeFingerprint(req: Requirement): string {
+    const content = JSON.stringify({
+      title: req.title.trim(),
+      description: req.description.trim(),
       targetUrl: req.targetUrl || "",
       scenarios: req.scenarios.map((s) => s.trim()),
     });
-    return crypto.createHash("sha256").update(payload).digest("hex");
+    return crypto.createHash("sha256").update(content).digest("hex").slice(0, 16);
   }
 
-  /**
-   * Checks if the given requirement has changed since the last run.
-   */
-  async checkFingerprint(req: Requirement): Promise<RequirementFingerprintResult> {
-    const currentFingerprint = this.getFingerprint(req);
-    const existing = await this.get(req.id) || await this.findByTitle(req.title);
+  private keyFor(req: Requirement): string {
+    return sanitizeId(req.id || req.sourcePath || req.title);
+  }
+
+  async hasChanged(req: Requirement): Promise<RequirementChangeResult> {
+    const currentFingerprint = this.computeFingerprint(req);
+    const key = this.keyFor(req);
+    let existing = await this.store.read(this.namespace, key, StoredRequirementSchema);
 
     if (!existing) {
-      logger.debug("MEMORY:REQ_NEW", `Requirement "${req.title}" is brand new.`);
-      return {
-        hasChanged: true,
-        isNew: true,
-        fingerprint: currentFingerprint,
-      };
+      existing = await this.findByTitle(req.title);
     }
 
-    const previousFingerprint = this.getFingerprint(existing);
-    const hasChanged = currentFingerprint !== previousFingerprint;
+    if (!existing) {
+      logger.debug("MEMORY:REQ_NEW", `Requirement "${req.title}" is new (fingerprint: ${currentFingerprint})`);
+      return { changed: true, isNew: true, currentFingerprint };
+    }
 
-    logger.debug("MEMORY:REQ_DIFF", `Requirement "${req.title}" changed: ${hasChanged} (curr: ${currentFingerprint.slice(0, 8)}, prev: ${previousFingerprint.slice(0, 8)})`);
-
-    return {
-      hasChanged,
-      isNew: false,
-      fingerprint: currentFingerprint,
-      previousFingerprint,
-      previousRequirement: existing,
-    };
+    const changed = existing.fingerprint !== currentFingerprint;
+    logger.debug(
+      changed ? "MEMORY:REQ_CHANGED" : "MEMORY:REQ_UNCHANGED",
+      `Requirement "${req.title}" ${changed ? "changed" : "unchanged"} (${existing.fingerprint} -> ${currentFingerprint})`
+    );
+    return { changed, isNew: false, previous: existing, currentFingerprint };
   }
 
   async save(req: Requirement): Promise<void> {
-    await fs.mkdir(this.memoryDir, { recursive: true });
-    const filePath = path.join(this.memoryDir, `${req.id}.json`);
-    await fs.writeFile(filePath, JSON.stringify(req, null, 2), "utf-8");
+    const stored: StoredRequirement = {
+      ...req,
+      fingerprint: this.computeFingerprint(req),
+      updatedAt: new Date().toISOString(),
+    };
+    await this.store.write(this.namespace, this.keyFor(req), stored);
   }
 
-  async get(id: string): Promise<Requirement | null> {
-    try {
-      const filePath = path.join(this.memoryDir, `${id}.json`);
-      const data = await fs.readFile(filePath, "utf-8");
-      return JSON.parse(data) as Requirement;
-    } catch {
-      return null;
-    }
+  async load(id: string): Promise<StoredRequirement | null> {
+    return this.store.read(this.namespace, sanitizeId(id), StoredRequirementSchema);
   }
 
-  async findByTitle(title: string): Promise<Requirement | null> {
-    try {
-      const files = await fs.readdir(this.memoryDir);
-      for (const file of files) {
-        if (file.endsWith(".json")) {
-          const content = await fs.readFile(path.join(this.memoryDir, file), "utf-8");
-          const req = JSON.parse(content) as Requirement;
-          if (req.title.toLowerCase() === title.toLowerCase()) {
-            return req;
-          }
+  async findByTitle(title: string): Promise<StoredRequirement | null> {
+    const normalized = title.toLowerCase().trim();
+    const keys = await this.store.listKeys(this.namespace);
+    let newest: StoredRequirement | null = null;
+    for (const k of keys) {
+      const rec = await this.store.read(this.namespace, k, StoredRequirementSchema);
+      if (rec && rec.title.toLowerCase().trim() === normalized) {
+        if (!newest || rec.updatedAt > newest.updatedAt) {
+          newest = rec;
         }
       }
-    } catch {
-      // ignore
     }
-    return null;
+    return newest;
+  }
+
+  async listAll(): Promise<StoredRequirement[]> {
+    const keys = await this.store.listKeys(this.namespace);
+    const results: StoredRequirement[] = [];
+    for (const k of keys) {
+      const rec = await this.store.read(this.namespace, k, StoredRequirementSchema);
+      if (rec) results.push(rec);
+    }
+    return results;
   }
 }

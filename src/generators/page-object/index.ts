@@ -1,114 +1,215 @@
-import type { UIElement } from "../../core/models/index.js";
-export { generateBasePageContent } from "./base-page.js";
+import type { UIElement } from "../../core/schemas/index.js";
+import { compileTargetToPlaywrightCode } from "../../crawler/locators/index.js";
+import {
+  IdentifierAllocator,
+  toKebabSlug,
+  toPascalCase,
+  tsComment,
+  tsString,
+} from "../emitter/index.js";
 
 export interface PageObjectOptions {
   targetUrl?: string;
-  isEnterprise?: boolean;
+  importExt?: ".js" | "";
+  extendBasePage?: boolean;
 }
 
-export class PageObjectGenerator {
-  /**
-   * Generate an enterprise Page Object extending BasePage with typed locators and action methods.
-   */
-  generateEnterprisePage(featureName: string, elements: UIElement[] = [], options: PageObjectOptions = {}): string {
-    const cleanName = featureName.replace(/[^a-zA-Z0-9]/g, "");
-    const className = cleanName.endsWith("Page") ? cleanName : `${cleanName}Page`;
+export interface GeneratedPageMeta {
+  className: string;
+  fileName: string;
+  propName: string;
+  routeKey?: string;
+  memberMap: Map<string, string>; // elementId -> property name
+  content: string;
+}
 
-    const locatorDeclarations: string[] = [];
-    const locatorInitializations: string[] = [];
+const NON_FILLABLE_INPUTS = new Set(["submit", "button", "reset", "hidden", "checkbox", "radio", "file"]);
+
+/**
+ * Generates strict-TypeScript Page Object classes with:
+ * - Constructor-initialized locators (zero TS2729 errors under ES2022!)
+ * - Idiomatic Playwright locators (`getByTestId`, `getByRole`, `getByLabel`, `filter`)
+ * - Deterministic collision-free identifiers via `IdentifierAllocator`
+ * - Zero `as Record<string, unknown>` casts; uses typed `this.fields` map
+ */
+export class PageObjectGenerator {
+  buildPageObject(
+    title: string,
+    elements: UIElement[],
+    options: PageObjectOptions = {}
+  ): GeneratedPageMeta {
+    const basePascal = toPascalCase(title, "Feature");
+    const className = basePascal.endsWith("Page") ? basePascal : `${basePascal}Page`;
+    const slug = toKebabSlug(title, "feature");
+    const fileName = slug.endsWith(".page.ts") ? slug : `${slug}.page.ts`;
+    const propName = className[0].toLowerCase() + className.slice(1);
+    const importExt = options.importExt ?? ".js";
+    const extendBase = options.extendBasePage ?? true;
+
+    const allocator = new IdentifierAllocator([
+      "open",
+      "submitForm",
+      "fillField",
+      "page",
+      "fields",
+    ]);
+    const memberMap = new Map<string, string>();
+    const propDecls: string[] = [];
+    const ctorAssigns: string[] = [];
+    const fieldRegistrations: string[] = [];
     const actionMethods: string[] = [];
 
-    // Categorize elements
-    const inputs: Array<{ propName: string; selector: string; rawName?: string }> = [];
-    const buttons: Array<{ propName: string; selector: string; rawName?: string }> = [];
+    const fillableProps: Array<{ prop: string; key: string }> = [];
+    let submitProp: string | undefined;
 
     for (const el of elements) {
-      const bestLocator = el.locators?.[0]?.selector;
-      if (!bestLocator) continue;
+      const bestLoc = el.locators[0];
+      if (!bestLoc) continue;
 
-      let baseName = el.name || el.tag || "element";
-      baseName = baseName.replace(/[^a-zA-Z0-9]+(.)/g, (_, chr) => chr.toUpperCase()).replace(/[^a-zA-Z0-9]/g, "");
-      let varName = baseName.charAt(0).toLowerCase() + baseName.slice(1);
+      const rawLabel =
+        el.attributes["data-test"] ||
+        el.attributes["data-testid"] ||
+        el.accessibleName ||
+        el.name ||
+        el.text ||
+        el.tag;
+
+      const suffix = this.inferSuffix(el);
+      const prop = allocator.allocate(`${rawLabel} ${suffix}`);
+      memberMap.set(el.id, prop);
+
+      const pwExpr = compileTargetToPlaywrightCode(bestLoc.selector, bestLoc.spec, "page");
+      propDecls.push(`  readonly ${prop}: Locator;`);
+      ctorAssigns.push(`    this.${prop} = ${pwExpr};`);
+
+      const isFillable =
+        el.tag === "textarea" ||
+        (el.tag === "input" && !NON_FILLABLE_INPUTS.has((el.attributes.type || "text").toLowerCase()));
+
+      if (isFillable) {
+        const key = rawLabel.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || prop;
+        fillableProps.push({ prop, key });
+        fieldRegistrations.push(`    this.fields[${tsString(key)}] = this.${prop};`);
+        fieldRegistrations.push(`    this.fields[${tsString(prop)}] = this.${prop};`);
+      }
 
       const isButton =
         el.tag === "button" ||
-        el.role === "button" ||
-        el.attributes["type"] === "submit" ||
-        (el.name && (el.name.toLowerCase().includes("button") || el.name.toLowerCase().includes("btn") || el.name.toLowerCase().includes("submit")));
+        el.ariaRole === "button" ||
+        (el.tag === "input" && ["submit", "button"].includes((el.attributes.type || "").toLowerCase()));
 
       if (isButton) {
-        if (!varName.toLowerCase().endsWith("button") && !varName.toLowerCase().endsWith("btn")) varName += "Button";
-        buttons.push({ propName: varName, selector: bestLocator, rawName: el.name });
-      } else if (el.tag === "input" || el.tag === "textarea") {
-        if (!varName.toLowerCase().endsWith("input")) varName += "Input";
-        inputs.push({ propName: varName, selector: bestLocator, rawName: el.name });
+        if (!submitProp && (/login|submit|save|sign.?in|masuk|simpan/i.test(rawLabel) || el.attributes.type === "submit")) {
+          submitProp = prop;
+        }
+        const methodName = allocator.allocate(`click ${rawLabel}`);
+        actionMethods.push(
+          `  async ${methodName}(): Promise<void> {\n    await this.${prop}.click();\n  }`
+        );
       }
 
-      locatorDeclarations.push(`  readonly ${varName}: Locator;`);
-      locatorInitializations.push(`    this.${varName} = page.locator('${bestLocator}');`);
-    }
-
-    // Synthesize action methods
-    const targetUrl = options.targetUrl || "/";
-    actionMethods.push(`  async goto(url: string = '${targetUrl}'): Promise<void> {
-    await this.navigate(url);
-  }`);
-
-    // If username and password inputs exist + submit button -> synthesize login()
-    const usernameInput = inputs.find((i) => (i.rawName || i.propName).toLowerCase().includes("user") || (i.rawName || i.propName).toLowerCase().includes("email"));
-    const passwordInput = inputs.find((i) => (i.rawName || i.propName).toLowerCase().includes("pass"));
-    const submitBtn = buttons.find((b) => (b.rawName || b.propName).toLowerCase().includes("login") || (b.rawName || b.propName).toLowerCase().includes("submit")) || buttons[0];
-
-    if (usernameInput && passwordInput && submitBtn) {
-      actionMethods.push(`  async login(username?: string, password?: string): Promise<void> {
-    if (username !== undefined && username !== '') {
-      await this.${usernameInput.propName}.fill(username);
-    } else if (username === '') {
-      await this.${usernameInput.propName}.clear();
-    }
-
-    if (password !== undefined && password !== '') {
-      await this.${passwordInput.propName}.fill(password);
-    } else if (password === '') {
-      await this.${passwordInput.propName}.clear();
-    }
-
-    await this.${submitBtn.propName}.click();
-  }`);
-    }
-
-    // General form submission helper if inputs exist
-    if (inputs.length > 0 && submitBtn && !actionMethods.some((m) => m.includes("async login("))) {
-      actionMethods.push(`  async submitForm(data: Record<string, string> = {}): Promise<void> {
-    for (const [key, value] of Object.entries(data)) {
-      const field = (this as Record<string, unknown>)[key] || (this as Record<string, unknown>)[key + 'Input'];
-      if (field && typeof (field as { fill?: unknown }).fill === 'function') {
-        await (field as { fill: (v: string) => Promise<void> }).fill(value);
+      if (el.tag === "select") {
+        const methodName = allocator.allocate(`select ${rawLabel}`);
+        actionMethods.push(
+          `  async ${methodName}(option: string): Promise<void> {\n    await this.${prop}.selectOption({ label: option }).catch(() => this.${prop}.selectOption(option));\n  }`
+        );
       }
     }
-    await this.${submitBtn.propName}.click();
-  }`);
+
+    const lines: string[] = [];
+    lines.push(`import { type Page, type Locator } from '@playwright/test';`);
+    if (extendBase) {
+      lines.push(`import { BasePage } from './base.page${importExt}';`);
+    }
+    lines.push("");
+    lines.push(`// Generated by Karsa Sentinel for: ${tsComment(title)}`);
+    lines.push(`export class ${className}${extendBase ? " extends BasePage" : ""} {`);
+
+    if (!extendBase) {
+      lines.push(`  readonly page: Page;`);
+      lines.push(`  protected readonly fields: Record<string, Locator> = {};`);
     }
 
-    if (submitBtn) {
-      actionMethods.push(`  async isLoaded(): Promise<boolean> {
-    return await this.${submitBtn.propName}.isVisible();
-  }`);
+    for (const decl of propDecls) {
+      lines.push(decl);
     }
 
-    return `import { type Page, type Locator } from '@playwright/test';
-import { BasePage } from './base.page.js';
+    lines.push("");
+    lines.push(`  constructor(page: Page) {`);
+    if (extendBase) {
+      lines.push(`    super(page);`);
+    } else {
+      lines.push(`    this.page = page;`);
+    }
+    for (const assign of ctorAssigns) {
+      lines.push(assign);
+    }
+    for (const reg of fieldRegistrations) {
+      lines.push(reg);
+    }
+    lines.push(`  }`);
 
-export class ${className} extends BasePage {
-${locatorDeclarations.join("\n")}
+    if (options.targetUrl) {
+      lines.push("");
+      lines.push(`  async open(): Promise<void> {`);
+      if (extendBase) {
+        lines.push(`    await this.navigate(${tsString(options.targetUrl)});`);
+      } else {
+        lines.push(`    await this.page.goto(${tsString(options.targetUrl)}, { waitUntil: 'domcontentloaded' });`);
+      }
+      lines.push(`  }`);
+    }
 
-  constructor(page: Page) {
-    super(page);
-${locatorInitializations.join("\n")}
+    if (fillableProps.length > 0 && submitProp) {
+      lines.push("");
+      lines.push(`  async submitForm(values: Record<string, string>): Promise<void> {`);
+      lines.push(`    for (const [key, value] of Object.entries(values)) {`);
+      lines.push(`      const locator = this.fields[key];`);
+      lines.push(`      if (locator) {`);
+      lines.push(`        await locator.fill(value);`);
+      lines.push(`      }`);
+      lines.push(`    }`);
+      lines.push(`    await this.${submitProp}.click();`);
+      lines.push(`  }`);
+    }
+
+    for (const method of actionMethods) {
+      lines.push("");
+      lines.push(method);
+    }
+
+    lines.push("}");
+    lines.push("");
+
+    return {
+      className,
+      fileName,
+      propName,
+      memberMap,
+      content: lines.join("\n"),
+    };
   }
 
-${actionMethods.join("\n\n")}
-}
-`;
+  // Backwards-compatible wrapper used by existing unit tests
+  generateEnterprisePage(
+    title: string,
+    elements: UIElement[],
+    options: PageObjectOptions = {}
+  ): string {
+    return this.buildPageObject(title, elements, { ...options, extendBasePage: true }).content;
+  }
+
+  private inferSuffix(el: UIElement): string {
+    if (el.tag === "button" || el.ariaRole === "button") return "Button";
+    if (el.tag === "select") return "Select";
+    if (el.tag === "a" || el.ariaRole === "link") return "Link";
+    if (el.tag === "input") {
+      const t = (el.attributes.type || "text").toLowerCase();
+      if (t === "submit" || t === "button") return "Button";
+      if (t === "checkbox") return "Checkbox";
+      return "Input";
+    }
+    if (el.tag === "textarea") return "Input";
+    return "Element";
   }
 }

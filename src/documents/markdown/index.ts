@@ -1,70 +1,187 @@
+import crypto from "node:crypto";
+import path from "node:path";
 import type { IDocumentParser } from "../../core/contracts/index.js";
-import { type Requirement, RequirementSchema } from "../../core/models/index.js";
+import {
+  NormalizedDocumentSchema,
+  RequirementSchema,
+  type NormalizedDocument,
+  type Requirement,
+} from "../../core/schemas/index.js";
+import { sanitizeId } from "../../core/security/index.js";
+
+const STEP_KEYWORD_MAP: Record<string, "Given" | "When" | "Then" | "And" | "But"> = {
+  given: "Given",
+  when: "When",
+  then: "Then",
+  and: "And",
+  but: "But",
+  // Bahasa Indonesia Gherkin keywords
+  diberikan: "Given",
+  dengan: "Given",
+  ketika: "When",
+  saat: "When",
+  apabila: "When",
+  maka: "Then",
+  dan: "And",
+  tetapi: "But",
+  namun: "But",
+};
+
+const STEP_LINE_REGEX =
+  /^(?:[-*+]\s+|\d+\.\s+)?(?:\*\*|__)?(Given|When|Then|And|But|Diberikan|Dengan|Ketika|Saat|Apabila|Maka|Dan|Tetapi|Namun)(?:\*\*|__)?[:\s]+(.+)$/i;
+
+const SCENARIO_HEADER_REGEX =
+  /^#{2,4}\s+(?:Scenario|Skenario|Test\s*Case|Case)\s*\d*[:.\-]?\s*(.*)$/i;
+
+const PLAIN_SCENARIO_REGEX = /^(?:Scenario|Skenario)\s*\d*[:.\-]\s*(.+)$/i;
+
+export function detectLanguage(content: string): "en" | "id" | "mixed" {
+  const idHits = (
+    content.match(/\b(diberikan|ketika|maka|pengguna|halaman|tombol|masukkan|klik|melihat|berhasil|gagal|skenario)\b/gi) || []
+  ).length;
+  const enHits = (
+    content.match(/\b(given|when|then|user|page|button|enter|click|sees|should|scenario|login)\b/gi) || []
+  ).length;
+  if (idHits >= 2 && enHits >= 2) return "mixed";
+  if (idHits >= 2) return "id";
+  return "en";
+}
+
+export function normalizeStepLine(rawLine: string): string | null {
+  const trimmed = rawLine.trim();
+  const match = trimmed.match(STEP_LINE_REGEX);
+  if (!match) return null;
+  const canonicalKw = STEP_KEYWORD_MAP[match[1].toLowerCase()];
+  if (!canonicalKw) return null;
+  const text = match[2].replace(/^\*\*\s*/, "").trim();
+  return `${canonicalKw} ${text}`;
+}
+
+export function extractUrls(content: string): string[] {
+  const matches = content.match(/https?:\/\/[^\s)>\]"'`]+/g) || [];
+  const cleaned = matches.map((u) => u.replace(/[.,;]+$/, ""));
+  return [...new Set(cleaned)];
+}
 
 export class MarkdownRequirementParser implements IDocumentParser {
+  public readonly name = "markdown";
+
   supports(filePath: string): boolean {
-    return filePath.endsWith(".md") || filePath.endsWith(".markdown");
+    const lower = filePath.toLowerCase();
+    return lower.endsWith(".md") || lower.endsWith(".markdown");
   }
 
-  async parse(filePath: string, content: string): Promise<Requirement> {
-    const lines = content.split("\n");
-    let title = "Untitled Requirement";
-    let targetUrl: string | undefined;
-    const scenarios: string[] = [];
+  async normalize(filePath: string, content: string): Promise<NormalizedDocument> {
+    const hash = crypto.createHash("sha256").update(content).digest("hex");
+    const lines = content.split(/\r?\n/);
+    const urls = extractUrls(content);
+
+    let title = path.basename(filePath, path.extname(filePath));
     const descriptionLines: string[] = [];
-
-    // Extract URL from anywhere in the document if not found yet
-    const urlRegex = /(https?:\/\/[^\s`'"\)]+)/i;
-    const globalUrlMatch = content.match(urlRegex);
-    if (globalUrlMatch) {
-      targetUrl = globalUrlMatch[1];
-    }
-
-    let currentScenarioLines: string[] = [];
+    const sections: string[] = [];
+    let currentScenarioTitle: string | null = null;
+    let currentSteps: string[] = [];
+    let inCodeFence = false;
 
     const flushScenario = () => {
-      if (currentScenarioLines.length > 0) {
-        scenarios.push(currentScenarioLines.join("\n"));
-        currentScenarioLines = [];
+      if (currentScenarioTitle) {
+        if (currentSteps.length > 0) {
+          sections.push(`${currentScenarioTitle}\n${currentSteps.join("\n")}`);
+        } else {
+          sections.push(currentScenarioTitle);
+        }
+        currentScenarioTitle = null;
+        currentSteps = [];
       }
     };
 
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
+    for (const rawLine of lines) {
+      const trimmed = rawLine.trim();
+      if (trimmed.startsWith("```")) {
+        inCodeFence = !inCodeFence;
+        continue;
+      }
+      if (inCodeFence || !trimmed) continue;
 
-      // Extract Title from top-level heading
-      if ((trimmed.startsWith("# ") || trimmed.startsWith("Feature:")) && title === "Untitled Requirement") {
-        title = trimmed.replace(/^#\s+/, "").replace(/^Feature:\s*/i, "").trim();
+      if (trimmed.startsWith("# ") && !trimmed.startsWith("## ")) {
+        title = trimmed.replace(/^#\s+(?:Feature:\s*|Fitur:\s*)?/i, "").trim();
+        continue;
       }
-      // Extract Scenarios from sub-headings or scenario bullet lists
-      else if (trimmed.match(/^#{2,4}\s+(Scenario\s*\d*:?|Scenario\b|Verify\b|Test\s*\d*:?|User should|Should\b)/i)) {
+
+      const headingScenario = trimmed.match(SCENARIO_HEADER_REGEX);
+      if (headingScenario) {
         flushScenario();
-        currentScenarioLines.push(trimmed.replace(/^#+\s+/, "").trim());
-      } else if (trimmed.match(/^-\s+(Scenario\s*\d*:?|Scenario\b)/i)) {
-        flushScenario();
-        currentScenarioLines.push(trimmed.replace(/^-\s+/, "").trim());
-      } else if (currentScenarioLines.length > 0 && trimmed.match(/^[-*]\s+(\*\*)?(Given|When|Then|And|But)\b/i)) {
-        // Step under the current scenario
-        currentScenarioLines.push(trimmed);
+        currentScenarioTitle = headingScenario[1]?.trim() || `Scenario ${sections.length + 1}`;
+        continue;
       }
-      // Description text
-      else if (!trimmed.startsWith("#") && !trimmed.startsWith("http") && currentScenarioLines.length === 0) {
+
+      const plainScenario = trimmed.match(PLAIN_SCENARIO_REGEX);
+      if (plainScenario) {
+        flushScenario();
+        currentScenarioTitle = plainScenario[1].trim();
+        continue;
+      }
+
+      const normalizedStep = normalizeStepLine(trimmed);
+      if (normalizedStep) {
+        if (!currentScenarioTitle) {
+          currentScenarioTitle = title;
+        }
+        currentSteps.push(normalizedStep);
+        continue;
+      }
+
+      // Generic heading that might wrap description or scenarios
+      if (trimmed.startsWith("## ")) {
+        const headingText = trimmed.replace(/^##+\s+/, "").trim();
+        if (/^(scenarios?|test\s*cases?|skenario|acceptance\s*criteria)$/i.test(headingText)) {
+          continue;
+        }
+        if (currentScenarioTitle && currentSteps.length > 0) {
+          flushScenario();
+        }
+        continue;
+      }
+
+      if (!currentScenarioTitle && !trimmed.startsWith("http") && !/^target\s*url\s*:/i.test(trimmed)) {
         descriptionLines.push(trimmed);
       }
     }
+
     flushScenario();
 
-    const requirementData = {
-      id: `req-${Date.now()}`,
+    return NormalizedDocumentSchema.parse({
+      schemaVersion: 1,
+      sourcePath: filePath,
+      format: "markdown",
+      contentHash: hash,
+      rawContent: content,
       title,
-      description: descriptionLines.slice(0, 5).join(" ") || `Requirement for ${title}`,
-      targetUrl: targetUrl && targetUrl.startsWith("http") ? targetUrl : undefined,
-      scenarios,
-      tags: ["markdown-import", "v0.4.1"],
-      createdAt: new Date().toISOString(),
-    };
+      description: descriptionLines.slice(0, 8).join("\n") || title,
+      targetUrl: urls[0],
+      targetUrls: urls,
+      language: detectLanguage(content),
+      sections,
+      metadata: {},
+    });
+  }
 
-    return RequirementSchema.parse(requirementData);
+  async parse(filePath: string, content: string): Promise<Requirement> {
+    const doc = await this.normalize(filePath, content);
+    const slugId = sanitizeId(path.basename(filePath, path.extname(filePath)) || doc.title || "requirement");
+
+    return RequirementSchema.parse({
+      id: `req-${slugId}`,
+      title: doc.title || "Untitled Feature",
+      description: doc.description || doc.title || "",
+      sourcePath: doc.sourcePath,
+      contentHash: doc.contentHash,
+      targetUrl: doc.targetUrl,
+      targetUrls: doc.targetUrls,
+      scenarios: doc.sections,
+      tags: ["markdown"],
+      language: doc.language,
+      createdAt: new Date().toISOString(),
+    });
   }
 }

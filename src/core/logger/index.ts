@@ -1,15 +1,28 @@
-export type LogLevel = "debug" | "info" | "warn" | "error";
+import { defaultRedactor, SecretRedactor } from "../security/index.js";
+
+export type LogLevel = "debug" | "info" | "warn" | "error" | "silent";
+
+export interface LoggerOptions {
+  debug?: boolean;
+  silent?: boolean;
+  useStderr?: boolean;
+  redactor?: SecretRedactor;
+}
 
 export class SentinelLogger {
   private static instance: SentinelLogger;
-  private isDebugEnabled: boolean = false;
+  private isDebugEnabled = false;
+  private isSilent = false;
+  private useStderr = false;
+  private redactor: SecretRedactor = defaultRedactor;
 
-  private constructor() {
+  private constructor(options: LoggerOptions = {}) {
     this.isDebugEnabled =
-      process.env.DEBUG === "true" ||
-      process.env.SENTINEL_DEBUG === "true" ||
-      process.argv.includes("-d") ||
-      process.argv.includes("--debug");
+      options.debug ??
+      (process.env.DEBUG === "true" || process.env.SENTINEL_DEBUG === "true");
+    this.isSilent = options.silent ?? false;
+    this.useStderr = options.useStderr ?? false;
+    if (options.redactor) this.redactor = options.redactor;
   }
 
   static getInstance(): SentinelLogger {
@@ -17,6 +30,13 @@ export class SentinelLogger {
       SentinelLogger.instance = new SentinelLogger();
     }
     return SentinelLogger.instance;
+  }
+
+  configure(options: LoggerOptions): void {
+    if (options.debug !== undefined) this.isDebugEnabled = options.debug;
+    if (options.silent !== undefined) this.isSilent = options.silent;
+    if (options.useStderr !== undefined) this.useStderr = options.useStderr;
+    if (options.redactor) this.redactor = options.redactor;
   }
 
   setDebug(enabled: boolean): void {
@@ -27,35 +47,55 @@ export class SentinelLogger {
     return this.isDebugEnabled;
   }
 
+  setSilent(silent: boolean): void {
+    this.isSilent = silent;
+  }
+
+  setUseStderr(useStderr: boolean): void {
+    this.useStderr = useStderr;
+  }
+
+  private write(line: string): void {
+    if (this.isSilent) return;
+    const safe = this.redactor.redact(line);
+    if (this.useStderr) {
+      console.error(safe);
+    } else {
+      console.log(safe);
+    }
+  }
+
   debug(category: string, message: string, data?: unknown): void {
-    if (!this.isDebugEnabled) return;
+    if (!this.isDebugEnabled || this.isSilent) return;
     const timestamp = new Date().toISOString().split("T")[1]?.slice(0, 8);
-    console.log(`\x1b[90m[${timestamp}]\x1b[0m \x1b[35m[DEBUG:${category}]\x1b[0m ${message}`);
+    this.write(`\x1b[90m[${timestamp}]\x1b[0m \x1b[35m[DEBUG:${category}]\x1b[0m ${message}`);
     if (data !== undefined) {
-      if (typeof data === "string") {
-        console.log(`\x1b[90m${data}\x1b[0m`);
-      } else {
-        console.log(`\x1b[90m${JSON.stringify(data, null, 2)}\x1b[0m`);
-      }
+      const safeData =
+        typeof data === "string"
+          ? this.redactor.redact(data)
+          : JSON.stringify(this.redactor.redactObject(data), null, 2);
+      this.write(`\x1b[90m${safeData}\x1b[0m`);
     }
   }
 
   info(message: string): void {
-    console.log(message);
+    this.write(message);
   }
 
   step(icon: string, message: string): void {
-    console.log(`${icon} ${message}`);
+    this.write(`${icon} ${message}`);
   }
 
   warn(message: string): void {
-    console.warn(`\x1b[33m⚠️  ${message}\x1b[0m`);
+    if (this.isSilent) return;
+    console.warn(`\x1b[33m⚠️  ${this.redactor.redact(message)}\x1b[0m`);
   }
 
   error(message: string, error?: unknown): void {
-    console.error(`\x1b[31m❌ ${message}\x1b[0m`);
+    if (this.isSilent) return;
+    console.error(`\x1b[31m❌ ${this.redactor.redact(message)}\x1b[0m`);
     if (error && this.isDebugEnabled) {
-      console.error(error);
+      console.error(this.redactor.redactObject(error));
     }
   }
 }
