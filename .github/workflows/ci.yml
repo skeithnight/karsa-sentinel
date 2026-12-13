@@ -78,7 +78,7 @@ jobs:
           echo "Packed: $TARBALL"
           TAR_LIST=$(tar -tzf "$TARBALL")
           echo "$TAR_LIST"
-          if echo "$TAR_LIST" | grep -E "(saucedemo|tests/|\\.env|\\.bak|assets/)" >/dev/null; then
+          if echo "$TAR_LIST" | grep -E "(saucedemo|tests/|\.env|\.bak|assets/)" >/dev/null; then
             echo "ERROR: Forbidden files detected in npm tarball!"
             exit 1
           fi

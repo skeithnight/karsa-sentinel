@@ -60,7 +60,7 @@ jobs:
       - name: Tarball hygiene check
         run: |
           TARBALL=$(npm pack --silent)
-          if tar -tzf "$TARBALL" | grep -E "(saucedemo|tests/|\\.env|\\.bak|assets/)" >/dev/null; then
+          if tar -tzf "$TARBALL" | grep -E "(saucedemo|tests/|\.env|\.bak|assets/)" >/dev/null; then
             echo "ERROR: Forbidden files detected in npm tarball!"
             exit 1
           fi
