@@ -77,14 +77,32 @@ jobs:
           registry-url: "https://registry.npmjs.org"
           cache: "npm"
       - run: npm ci
-      - run: npm publish --provenance --access public --tag "${{ needs.verify.outputs.dist_tag }}"
+      - name: Publish to npmjs.com (idempotent, supports Trusted Publishing OIDC or NPM_TOKEN)
         env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          DIST_TAG: ${{ needs.verify.outputs.dist_tag }}
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if npm view "karsa-sentinel@$VERSION" version >/dev/null 2>&1; then
+            echo "✅ karsa-sentinel@$VERSION is already published on npmjs.com — skipping."
+            exit 0
+          fi
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "No NPM_TOKEN set; using npm Trusted Publishing (OIDC)..."
+            npm install -g npm@latest
+            rm -f ~/.npmrc .npmrc
+            npm publish --provenance --access public --tag "$DIST_TAG"
+          else
+            npm publish --provenance --access public --tag "$DIST_TAG"
+          fi
 
   publish-github-packages:
     name: Publish to GitHub Packages
     needs: verify
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -94,8 +112,16 @@ jobs:
           scope: "@skeithnight"
           cache: "npm"
       - run: npm ci
-      - name: Scope package for GitHub Packages in isolated staging copy
+      - name: Scope and publish to GitHub Packages (idempotent)
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          DIST_TAG: ${{ needs.verify.outputs.dist_tag }}
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          if npm view "@skeithnight/karsa-sentinel@$VERSION" version --registry=https://npm.pkg.github.com >/dev/null 2>&1; then
+            echo "✅ @skeithnight/karsa-sentinel@$VERSION is already published on GitHub Packages — skipping."
+            exit 0
+          fi
           npm run build
           mkdir -p .stage-gh
           cp -r dist README.md LICENSE package.json .stage-gh/
@@ -108,14 +134,11 @@ jobs:
             delete pkg.scripts.prepublishOnly;
             fs.writeFileSync(p, JSON.stringify(pkg, null, 2));
           '
-          cd .stage-gh && npm publish --tag "${{ needs.verify.outputs.dist_tag }}"
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          cd .stage-gh && npm publish --tag "$DIST_TAG"
 
   github-release:
     name: Create GitHub Release (After Successful Publish)
     needs: [verify, publish-npm, publish-github-packages]
-    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -132,4 +155,6 @@ jobs:
               PRERELEASE_FLAG="--prerelease"
             fi
             gh release create "v$VERSION" --generate-notes --title "Karsa Sentinel v$VERSION" $PRERELEASE_FLAG
+          else
+            echo "✅ GitHub Release v$VERSION already exists."
           fi
